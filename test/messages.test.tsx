@@ -4,8 +4,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import App from "../src/App";
 import { installFakeApi, user, type Routes } from "./fakeApi";
 import { general, person } from "./helpers";
+import { installFakeSocket, last } from "./fakeSocket";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 const msg = (id: number, userId: number, body: string, createdAt: string, over = {}) => ({
   id, conversationId: 1, userId, body, createdAt, editedAt: null, deletedAt: null, clientId: null, ...over,
@@ -169,4 +173,30 @@ it("an edit in progress does not leak into a conversation opened from the channe
   await userEvent.type(next, "hi{Enter}");
   await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/conversations/2/messages")).toBe(true));
   expect(calls.some((c) => c.method === "PATCH")).toBe(false);
+});
+
+it("typing in the composer sends one throttled typing event", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] }); // earlier tests already typed: step past the 2 s throttle
+  vi.setSystemTime(Date.now() + 60_000);
+  installFakeSocket();
+  installFakeApi(base([msg(1, 1, "mine", "2026-01-05T10:00:00Z")]));
+  render(<App />);
+  const box = await screen.findByRole("textbox", { name: "Message #general" });
+  last().open();
+  await userEvent.type(box, "hi");
+  expect(last().sent.filter((e) => e.type === "typing")).toEqual([{ type: "typing", conversationId: 1 }]);
+});
+
+it("does not send typing while editing a message", async () => {
+  installFakeSocket();
+  installFakeApi(base([msg(1, 1, "mine", "2026-01-05T10:00:00Z")]));
+  render(<App />);
+  const box = await screen.findByRole("textbox", { name: "Message #general" });
+  last().open();
+  await screen.findByText("mine");
+  box.focus();
+  await userEvent.keyboard("{ArrowUp}");
+  await waitFor(() => expect(box).toHaveValue("mine"));
+  await userEvent.type(box, "x");
+  expect(last().sent.filter((e) => e.type === "typing")).toEqual([]);
 });

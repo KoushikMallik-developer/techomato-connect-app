@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type Dispatch, type KeyboardEvent } from "react";
 import { api } from "../api";
+import { sendTyping } from "../live";
 import { conversationLabel, type Action, type Conversation, type Message, type State } from "../state";
 
 // Used by the composer and by Retry; a retry passes the same clientId so the server de-duplicates.
@@ -75,7 +76,10 @@ export default function Composer({ state, conv, dispatch, editing, onEdit }: {
     <div className="composer">
       {editing && <p className="muted">Editing message — Enter to save, Esc to cancel</p>}
       {error && <p role="alert" className="error">{error}</p>}
-      <textarea ref={box} aria-label={`Message ${label}`} rows={2} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKeyDown} />
+      <textarea ref={box} aria-label={`Message ${label}`} rows={2} value={text} onChange={(e) => {
+        setText(e.target.value);
+        if (e.target.value && !editing) sendTyping(conv.id);
+      }} onKeyDown={onKeyDown} />
     </div>
   );
 }

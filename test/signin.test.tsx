@@ -39,7 +39,7 @@ describe("sign-in", () => {
   });
 
   it("renders the workspace after success, submitting with Enter", async () => {
-    const calls = installFakeApi({ "GET /me": unauth, "POST /auth/login": { json: user } });
+    const calls = installFakeApi({ "GET /me": unauth, "POST /auth/login": { json: { user } } });
     render(<App />);
     const u = await fill("secret");
     await u.keyboard("{Enter}");

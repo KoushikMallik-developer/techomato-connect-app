@@ -292,3 +292,14 @@ it("an older catch-up finishing while a newer one runs does not mark synced, so 
   await flush();
   expect(reqs[reqs.length - 1].url).toContain("after=10&");
 });
+
+it("a live message.created before the POST response leaves one confirmed entry and no pending one", () => {
+  const pending = msg(0, { userId: 1, clientId: "c1", pending: "sending" });
+  let s = reduce(initialState(user), { type: "messages", conversationId: 5, messages: [msg(1)] });
+  s = reduce(s, { type: "messageSending", conversationId: 5, message: pending });
+  s = reduce(s, { type: "message/new", message: msg(2, { userId: 1, clientId: "c1" }) });
+  s = reduce(s, { type: "messageSent", conversationId: 5, message: msg(2, { userId: 1, clientId: "c1" }) });
+  const list = s.messages.get(5)!;
+  expect(ids(list)).toEqual([1, 2]);
+  expect(list.some((m) => m.pending)).toBe(false);
+});
