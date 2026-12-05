@@ -67,3 +67,17 @@ button.danger { background: var(--error); color: var(--bg); }
 .check { display: flex; align-items: center; gap: .5rem; font-weight: 400; }
 fieldset { border: 1px solid var(--border); border-radius: 8px; display: grid; gap: .25rem; }
 @media (max-width: 720px) { .workspace { flex-direction: column; } .sidebar, .details { width: auto; } }
+
+.messages { overflow-y: auto; padding: .5rem 1rem; }
+.message { padding: .1rem 0; position: relative; }
+.message[data-grouped="false"] { margin-top: .6rem; }
+.message.pending { opacity: .5; }
+.message .body p, .message .body pre, .message .body blockquote { margin: 0; }
+.message blockquote { border-left: 3px solid var(--border); padding-left: .6rem; color: var(--muted); }
+.message pre { overflow-x: auto; padding: .4rem; border: 1px solid var(--border); }
+.message .actions { display: none; gap: .25rem; margin-left: .5rem; }
+.message:hover .actions, .message:focus-within .actions { display: inline-flex; }
+.day, .newline { text-align: center; color: var(--muted); font-size: .85rem; margin: .75rem 0; border-top: 1px solid var(--border); padding-top: .25rem; }
+.newline { border-color: currentColor; color: #b3261e; }
+.composer { padding: .5rem 1rem 1rem; }
+.composer textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; }

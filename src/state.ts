@@ -23,6 +23,7 @@ export type Message = {
   editedAt: string | null;
   deletedAt: string | null;
   clientId: string | null;
+  pending?: "sending" | "failed"; // local only: id is 0 until the server copy arrives
 };
 export type Presence = "online" | "away" | "offline";
 
@@ -42,7 +43,11 @@ export type Action =
   | { type: "conversation/removed"; id: number }
   | { type: "select"; id: number | null }
   | { type: "presence"; userId: number; presence: Presence }
-  | { type: "messages"; conversationId: number; messages: Message[] }; // merge by id
+  | { type: "messages"; conversationId: number; messages: Message[] } // merge by id
+  | { type: "messageSending"; conversationId: number; message: Message } // append pending, or flip a failed one back
+  | { type: "messageSent" | "messageEdited"; conversationId: number; message: Message }
+  | { type: "messageFailed"; conversationId: number; clientId: string }
+  | { type: "messageDeleted"; conversationId: number; id: number; deletedAt: string };
 
 export const initialState = (me: Me): State => ({
   me,
@@ -52,6 +57,23 @@ export const initialState = (me: Me): State => ({
   presence: new Map(),
   typing: new Map(),
   currentId: null,
+});
+
+// TODO(task 12): its mergeMessages replaces this stub at merge.
+export function mergeMessages(list: Message[], incoming: Message[]): Message[] {
+  const out = [...list];
+  for (const m of incoming) {
+    let i = out.findIndex((x) => !x.pending && x.id === m.id);
+    if (i < 0) i = out.findIndex((x) => x.pending && x.clientId === m.clientId);
+    if (i < 0) out.push(m);
+    else out[i] = m;
+  }
+  return [...out.filter((m) => !m.pending).sort((x, y) => x.id - y.id), ...out.filter((m) => m.pending)];
+}
+
+const setList = (s: State, id: number, f: (l: Message[]) => Message[]): State => ({
+  ...s,
+  messages: new Map(s.messages).set(id, f(s.messages.get(id) ?? [])),
 });
 
 const byId = <T extends { id: number }>(xs: T[]) => new Map(xs.map((x) => [x.id, x]));
@@ -75,10 +97,21 @@ export function reduce(s: State, a: Action): State {
       return { ...s, currentId: a.id };
     case "presence":
       return { ...s, presence: new Map(s.presence).set(a.userId, a.presence) };
-    case "messages": {
-      const merged = byId([...(s.messages.get(a.conversationId) ?? []), ...a.messages]);
-      return { ...s, messages: new Map(s.messages).set(a.conversationId, [...merged.values()].sort((x, y) => x.id - y.id)) };
-    }
+    case "messages":
+      return setList(s, a.conversationId, (l) => mergeMessages(l, a.messages));
+    case "messageSending":
+      return setList(s, a.conversationId, (l) =>
+        l.some((m) => m.pending && m.clientId === a.message.clientId)
+          ? l.map((m) => (m.clientId === a.message.clientId ? { ...m, pending: "sending" } : m))
+          : [...l, a.message],
+      );
+    case "messageSent":
+    case "messageEdited":
+      return setList(s, a.conversationId, (l) => mergeMessages(l, [a.message]));
+    case "messageFailed":
+      return setList(s, a.conversationId, (l) => l.map((m) => (m.pending && m.clientId === a.clientId ? { ...m, pending: "failed" } : m)));
+    case "messageDeleted":
+      return setList(s, a.conversationId, (l) => l.map((m) => (m.id === a.id && !m.pending ? { ...m, body: "", deletedAt: a.deletedAt } : m)));
   }
 }
 

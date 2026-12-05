@@ -4,8 +4,10 @@ import ChannelBrowser from "../components/ChannelBrowser";
 import DetailsPanel from "../components/DetailsPanel";
 import NewChannel from "../components/NewChannel";
 import NewDM from "../components/NewDM";
+import Composer from "../components/Composer";
+import MessageList from "../components/MessageList";
 import Sidebar from "../components/Sidebar";
-import { conversationLabel, initialState, reduce, type Conversation, type Me } from "../state";
+import { conversationLabel, initialState, reduce, type Conversation, type Me, type Message } from "../state";
 
 export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut: () => void }) {
   const [state, dispatch] = useReducer(reduce, user, initialState);
@@ -13,6 +15,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   const [showDetails, setShowDetails] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
+  const [editing, setEditing] = useState<Message | null>(null);
 
   const load = useCallback(() => {
     setLoadError("");
@@ -45,7 +48,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
     <div className="workspace">
       <Sidebar
         state={state}
-        onSelect={(id) => dispatch({ type: "select", id })}
+        onSelect={(id) => { setEditing(null); dispatch({ type: "select", id }); }}
         onBrowse={() => setDialog("browse")}
         onNewChannel={() => setDialog("channel")}
         onNewDM={() => setDialog("dm")}
@@ -66,7 +69,8 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
               <span className="muted">{current.memberIds.length} members</span>
               <button className="secondary" aria-expanded={showDetails} onClick={() => setShowDetails((v) => !v)}>Details</button>
             </header>
-            <div className="messages" />
+            <MessageList key={current.id} state={state} conv={current} dispatch={dispatch} onEdit={setEditing} />
+            <Composer key={`c${current.id}`} state={state} conv={current} dispatch={dispatch} editing={editing} onEdit={setEditing} />
           </>
         ) : (
           !loadError && <p className="muted">Select a conversation.</p>
