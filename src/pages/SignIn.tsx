@@ -14,7 +14,7 @@ export default function SignIn({ onSignedIn }: { onSignedIn: (u: User) => void }
     try {
       onSignedIn(await api<User>("POST", "/auth/login", { email, password }));
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Sign-in is unavailable right now");
+      setError(err instanceof ApiError && err.status !== 0 ? err.message : "Sign-in is unavailable right now");
       setBusy(false);
     }
   }

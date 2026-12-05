@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 
-export type Reply = { status?: number; json?: unknown };
+export type Reply = { status?: number; json?: unknown; text?: string };
 export type Routes = Record<string, Reply | ((body: any) => Reply)>;
 
 // Keys are "METHOD /path". Unknown routes answer 404. Returns the call log.
@@ -14,8 +14,8 @@ export function installFakeApi(routes: Routes) {
       const body = init.body ? JSON.parse(init.body as string) : undefined;
       calls.push({ method, path, body });
       const route = routes[`${method} ${path}`];
-      const { status = 200, json = {} } = typeof route === "function" ? route(body) : (route ?? { status: 404, json: { error: "Not found" } });
-      return new Response(status === 204 ? null : JSON.stringify(json), { status });
+      const { status = 200, json = {}, text } = typeof route === "function" ? route(body) : (route ?? { status: 404, json: { error: "Not found" } });
+      return new Response(status === 204 ? null : text ?? JSON.stringify(json), { status });
     }),
   );
   return calls;
