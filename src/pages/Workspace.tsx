@@ -43,12 +43,13 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
     setDialog(null);
   };
   const current = state.currentId === null ? undefined : state.conversations.get(state.currentId);
+  useEffect(() => setEditing(null), [current?.id]); // an edit belongs to one conversation
 
   return (
     <div className="workspace">
       <Sidebar
         state={state}
-        onSelect={(id) => { setEditing(null); dispatch({ type: "select", id }); }}
+        onSelect={(id) => dispatch({ type: "select", id })}
         onBrowse={() => setDialog("browse")}
         onNewChannel={() => setDialog("channel")}
         onNewDM={() => setDialog("dm")}
@@ -70,7 +71,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
               <button className="secondary" aria-expanded={showDetails} onClick={() => setShowDetails((v) => !v)}>Details</button>
             </header>
             <MessageList key={current.id} state={state} conv={current} dispatch={dispatch} onEdit={setEditing} />
-            <Composer key={`c${current.id}`} state={state} conv={current} dispatch={dispatch} editing={editing} onEdit={setEditing} />
+            <Composer key={`c${current.id}`} state={state} conv={current} dispatch={dispatch} editing={editing?.conversationId === current.id ? editing : null} onEdit={setEditing} />
           </>
         ) : (
           !loadError && <p className="muted">Select a conversation.</p>

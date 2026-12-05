@@ -17,6 +17,7 @@ export default function MessageList({ state, conv, dispatch, onEdit }: {
   const list = state.messages.get(conv.id) ?? [];
   const [hasMore, setHasMore] = useState(true);
   const [error, setError] = useState("");
+  const [deleteError, setDeleteError] = useState<{ id: number; text: string } | null>(null);
   const [seen] = useState({ unread: conv.unread, lastReadId: conv.lastReadId ?? 0 }); // as it was on open
   const box = useRef<HTMLDivElement>(null);
   const prevHeight = useRef(0);
@@ -81,6 +82,8 @@ export default function MessageList({ state, conv, dispatch, onEdit }: {
         const showNew = !marked && seen.unread > 0 && !m.pending && m.id > seen.lastReadId && m.userId !== state.me.id;
         if (showNew) marked = true;
         const mine = m.userId === state.me.id;
+        const who = state.users.get(m.userId)?.displayName ?? "Unknown";
+        const time = new Date(m.createdAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
         return (
           <Fragment key={m.clientId ?? m.id}>
             {newDay && <div className="day" role="separator">{new Date(m.createdAt).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</div>}
@@ -100,13 +103,18 @@ export default function MessageList({ state, conv, dispatch, onEdit }: {
               {m.pending === "failed" && (
                 <p className="error">Not sent — <button onClick={() => void sendMessage(dispatch, conv, m)}>Retry</button></p>
               )}
+              {deleteError?.id === m.id && <p role="alert" className="error">{deleteError.text}</p>}
               {!m.pending && !m.deletedAt && (mine || state.me.isAdmin) && (
                 <span className="actions">
-                  {mine && <button className="secondary" aria-label="Edit message" onClick={() => onEdit(m)}>Edit</button>}
-                  <button className="secondary" aria-label="Delete message" onClick={() => api("DELETE", `/messages/${m.id}`).then(
-                    () => dispatch({ type: "messageDeleted", conversationId: conv.id, id: m.id, deletedAt: new Date().toISOString() }),
-                    (e) => setError(e instanceof Error ? e.message : "Could not delete the message"),
-                  )}>Delete</button>
+                  {mine && <button className="secondary" aria-label={`Edit message from ${who} at ${time}`} onClick={() => onEdit(m)}>Edit</button>}
+                  <button className="secondary" aria-label={`Delete message from ${who} at ${time}`} onClick={async () => {
+                    setDeleteError(null);
+                    try {
+                      dispatch({ type: "messageEdited", conversationId: conv.id, message: await api<Message>("DELETE", `/messages/${m.id}`) });
+                    } catch (e) {
+                      setDeleteError({ id: m.id, text: e instanceof Error ? e.message : "Could not delete the message" });
+                    }
+                  }}>Delete</button>
                 </span>
               )}
             </div>

@@ -60,7 +60,7 @@ it("a failed send shows Not sent and Retry resends the same clientId", async () 
   render(<App />);
   await userEvent.type(await screen.findByRole("textbox", { name: "Message #general" }), "hello{Enter}");
   await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
-  await screen.findByRole("button", { name: "Edit message" }); // server copy replaced the pending one
+  await screen.findByRole("button", { name: /^Edit message/ }); // server copy replaced the pending one
   expect(posts).toHaveLength(2);
   expect(posts[0].clientId).toBeTruthy();
   expect(posts[1]).toEqual(posts[0]);
@@ -114,4 +114,59 @@ it("shows a message that fails to load without breaking the view", async () => {
   render(<App />);
   expect(await screen.findByText("down")).toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: "Message #general" })).toBeInTheDocument();
+});
+
+it("Edit and Delete are always focusable buttons with distinguishing names", async () => {
+  installFakeApi(base([msg(1, 1, "mine", "2026-01-05T10:00:00Z")]));
+  render(<App />);
+  const edit = await screen.findByRole("button", { name: /^Edit message from Koushik Mallik at / });
+  expect(screen.getByRole("button", { name: /^Delete message from Koushik Mallik at / })).toBeInTheDocument();
+  edit.focus();
+  expect(edit).toHaveFocus();
+});
+
+it("delete replaces the message with the server copy", async () => {
+  installFakeApi({
+    ...base([msg(1, 1, "mine", "2026-01-05T10:00:00Z")]),
+    "DELETE /messages/1": { json: msg(1, 1, "", "2026-01-05T10:00:00Z", { deletedAt: "2026-01-05T10:09:00Z" }) },
+  });
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: /^Delete message/ }));
+  expect(await screen.findByText("This message was deleted")).toBeInTheDocument();
+});
+
+it("a failed delete shows its own error, not the load banner with Retry", async () => {
+  installFakeApi({
+    ...base([msg(1, 1, "mine", "2026-01-05T10:00:00Z")]),
+    "DELETE /messages/1": { status: 403, json: { error: "Cannot delete" } },
+  });
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: /^Delete message/ }));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Cannot delete");
+  expect(within(alert).queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(screen.getByText("mine")).toBeInTheDocument();
+});
+
+it("an edit in progress does not leak into a conversation opened from the channel browser", async () => {
+  const random = { ...general, id: 2, name: "random", memberIds: [1] };
+  const calls = installFakeApi({
+    ...base([msg(1, 1, "mine", "2026-01-05T10:00:00Z")]),
+    "GET /channels": { json: [{ ...random, memberCount: 1 }] },
+    "POST /channels/2/join": { json: random },
+    "GET /conversations/2/messages": { json: [] },
+    "POST /conversations/2/messages": (b) => ({ status: 201, json: msg(20, 1, b.body, "2026-01-05T12:00:00Z", { conversationId: 2, clientId: b.clientId }) }),
+  });
+  render(<App />);
+  const box = await screen.findByRole("textbox", { name: "Message #general" });
+  await screen.findByText("mine");
+  await userEvent.type(box, "{ArrowUp}");
+  expect(box).toHaveValue("mine");
+  await userEvent.click(screen.getByRole("button", { name: /Browse channels/i }));
+  await userEvent.click(await screen.findByRole("button", { name: "Join random" }));
+  const next = await screen.findByRole("textbox", { name: "Message #random" });
+  expect(next).toHaveValue("");
+  await userEvent.type(next, "hi{Enter}");
+  await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/conversations/2/messages")).toBe(true));
+  expect(calls.some((c) => c.method === "PATCH")).toBe(false);
 });

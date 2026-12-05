@@ -75,8 +75,9 @@ fieldset { border: 1px solid var(--border); border-radius: 8px; display: grid; g
 .message .body p, .message .body pre, .message .body blockquote { margin: 0; }
 .message blockquote { border-left: 3px solid var(--border); padding-left: .6rem; color: var(--muted); }
 .message pre { overflow-x: auto; padding: .4rem; border: 1px solid var(--border); }
-.message .actions { display: none; gap: .25rem; margin-left: .5rem; }
-.message:hover .actions, .message:focus-within .actions { display: inline-flex; }
+.message .actions { display: inline-flex; gap: .25rem; margin-left: .5rem; opacity: 0; }
+.message:hover .actions, .message:focus-within .actions { opacity: 1; }
+@media (hover: none) { .message .actions { opacity: 1; } }
 .day, .newline { text-align: center; color: var(--muted); font-size: .85rem; margin: .75rem 0; border-top: 1px solid var(--border); padding-top: .25rem; }
 .newline { border-color: currentColor; color: #b3261e; }
 .composer { padding: .5rem 1rem 1rem; }
