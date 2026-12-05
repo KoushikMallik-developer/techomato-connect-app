@@ -27,14 +27,16 @@ export function connectLive(dispatch: (a: Action) => void, getState: () => State
   // while a catch-up is running, so a reconnect mid catch-up still asks from the old position.
   const mark = new Map<number, number>();
   let synced = false;
+  let run = 0; // only the latest catch-up run may set synced
 
   async function catchUp() {
+    const me = ++run;
     synced = false;
     for (const [id, list] of getState().messages) {
       if (!mark.has(id)) mark.set(id, list.reduce((n, m) => (m.pending ? n : Math.max(n, m.id)), 0));
     }
-    for (const id of [...mark.keys()]) {
-      const top = mark.get(id)!;
+    for (const id of [...getState().messages.keys()]) {
+      const top = mark.get(id) ?? 0;
       // Nothing confirmed held: take the latest page instead of the whole history.
       let after = top;
       for (;;) {
@@ -49,7 +51,7 @@ export function connectLive(dispatch: (a: Action) => void, getState: () => State
     const conversations = await api<Conversation[]>("GET", "/conversations");
     if (closed) return;
     dispatch({ type: "loaded", conversations });
-    synced = true;
+    if (me === run) synced = true;
   }
 
   function handle(e: any) {
@@ -57,7 +59,7 @@ export function connectLive(dispatch: (a: Action) => void, getState: () => State
       case "message.created":
       case "message.updated":
       case "message.deleted":
-        if (synced) mark.set(e.message.conversationId, Math.max(mark.get(e.message.conversationId) ?? 0, e.message.id));
+        if (synced && getState().messages.has(e.message.conversationId)) mark.set(e.message.conversationId, Math.max(mark.get(e.message.conversationId) ?? 0, e.message.id));
         return dispatch({ type: "message/new", message: e.message });
       case "conversation.created":
       case "conversation.updated":

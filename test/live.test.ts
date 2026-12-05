@@ -253,3 +253,42 @@ it("sends typing at most every 2 s and active at most every 30 s", () => {
     { type: "active" },
   ]);
 });
+
+it("live events for a conversation without a loaded list never seed catch-up for it", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  const urls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (u: string) => { urls.push(u); return new Response("[]"); }));
+  setup([msg(10)]);
+  last().open();
+  await flush();
+  last().emit({ type: "message.created", message: msg(50, { conversationId: 6 }) });
+  last().drop();
+  await vi.advanceTimersByTimeAsync(1000);
+  last().open();
+  await flush();
+  expect(urls.filter((u) => u.includes("/conversations/6/"))).toEqual([]);
+});
+
+it("an older catch-up finishing while a newer one runs does not mark synced, so a failed newer run retries from the old position", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  const reqs: { url: string; reply: (r: Response) => void }[] = [];
+  vi.stubGlobal("fetch", vi.fn((u: string) => new Promise<Response>((reply) => reqs.push({ url: u, reply }))));
+  setup([msg(10)]);
+  last().open(); // run 1: req 0
+  await flush();
+  last().drop();
+  await vi.advanceTimersByTimeAsync(1000);
+  last().open(); // run 2: req 1
+  await flush();
+  reqs[0].reply(new Response("[]")); // run 1 moves on to GET /conversations: req 2
+  await flush();
+  reqs[2].reply(new Response("[]")); // run 1 ends while run 2 is still going
+  await flush();
+  last().emit({ type: "message.created", message: msg(111) });
+  reqs[1].reply(new Response("{}", { status: 500 })); // run 2 fails
+  await flush();
+  await vi.advanceTimersByTimeAsync(1000);
+  last().open();
+  await flush();
+  expect(reqs[reqs.length - 1].url).toContain("after=10&");
+});
