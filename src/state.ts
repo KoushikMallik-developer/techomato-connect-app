@@ -92,8 +92,12 @@ export function reduce(s: State, a: Action): State {
       const general = a.conversations.find((c) => c.kind === "channel" && c.name === "general");
       return { ...s, users: a.users ? byId(a.users) : s.users, conversations, currentId: keep ? s.currentId : (general ?? a.conversations[0])?.id ?? null };
     }
-    case "conversation":
-      return { ...s, conversations: new Map(s.conversations).set(a.conversation.id, a.conversation) };
+    case "conversation": {
+      // live events omit the per-person fields, so keep my own copy of them
+      const old = s.conversations.get(a.conversation.id);
+      const c = { ...a.conversation, unread: a.conversation.unread ?? old?.unread ?? 0, lastReadId: a.conversation.lastReadId ?? old?.lastReadId ?? null };
+      return { ...s, conversations: new Map(s.conversations).set(c.id, c) };
+    }
     case "conversation/removed": {
       const conversations = new Map(s.conversations);
       conversations.delete(a.id);
