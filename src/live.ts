@@ -1,4 +1,4 @@
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import type { Action, Conversation, Message, State } from "./state";
 
 const PAGE = 100;
@@ -23,22 +23,33 @@ export function connectLive(dispatch: (a: Action) => void, getState: () => State
   let attempt = 0;
   let closed = false;
   let lastActive = 0;
+  // Per conversation: the id everything up to which is known to be held. Live events do not move it
+  // while a catch-up is running, so a reconnect mid catch-up still asks from the old position.
+  const mark = new Map<number, number>();
+  let synced = false;
 
-  async function catchUp(isOpen: () => boolean) {
+  async function catchUp() {
+    synced = false;
     for (const [id, list] of getState().messages) {
-      const top = list.reduce((n, m) => (m.pending ? n : Math.max(n, m.id)), 0);
+      if (!mark.has(id)) mark.set(id, list.reduce((n, m) => (m.pending ? n : Math.max(n, m.id)), 0));
+    }
+    for (const id of [...mark.keys()]) {
+      const top = mark.get(id)!;
       // Nothing confirmed held: take the latest page instead of the whole history.
       let after = top;
       for (;;) {
         const page = await api<Message[]>("GET", `/conversations/${id}/messages?${top ? `after=${after}&` : ""}limit=${PAGE}`);
-        if (!isOpen()) return;
+        if (closed) return;
         dispatch({ type: "messages", conversationId: id, messages: page });
-        if (!top || page.length < PAGE) break;
         after = page.reduce((n, m) => Math.max(n, m.id), after);
+        mark.set(id, after);
+        if (!top || page.length < PAGE) break;
       }
     }
     const conversations = await api<Conversation[]>("GET", "/conversations");
-    if (isOpen()) dispatch({ type: "loaded", conversations });
+    if (closed) return;
+    dispatch({ type: "loaded", conversations });
+    synced = true;
   }
 
   function handle(e: any) {
@@ -46,6 +57,7 @@ export function connectLive(dispatch: (a: Action) => void, getState: () => State
       case "message.created":
       case "message.updated":
       case "message.deleted":
+        if (synced) mark.set(e.message.conversationId, Math.max(mark.get(e.message.conversationId) ?? 0, e.message.id));
         return dispatch({ type: "message/new", message: e.message });
       case "conversation.created":
       case "conversation.updated":
@@ -74,7 +86,11 @@ export function connectLive(dispatch: (a: Action) => void, getState: () => State
     socket.onopen = () => {
       attempt = 0;
       send = (d) => socket.readyState === 1 && socket.send(JSON.stringify(d));
-      catchUp(live).catch(() => {}); // the next reconnect catches up again
+      catchUp().catch((err) => {
+        if (!live()) return;
+        if (err instanceof ApiError && err.status === 401) onSignedOut();
+        else socket.close(); // onclose runs the backoff reconnect, which catches up again
+      });
     };
     socket.onmessage = (ev) => {
       try {

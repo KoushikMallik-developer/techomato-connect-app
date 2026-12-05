@@ -11,7 +11,7 @@ export class FakeSocket {
     FakeSocket.all.push(this);
   }
   send(d: string) { this.sent.push(JSON.parse(d)); }
-  close() { this.readyState = 3; }
+  close() { this.readyState = 3; this.onclose?.({ code: 1005 }); } // like a browser: close() ends in onclose
   // test helpers
   open() { this.readyState = 1; this.onopen?.(); }
   emit(e: object) { this.onmessage?.({ data: JSON.stringify(e) }); }

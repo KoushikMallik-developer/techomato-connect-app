@@ -32,6 +32,7 @@ export type State = {
   users: Map<number, User>;
   conversations: Map<number, Conversation>;
   messages: Map<number, Message[]>;
+  buffered: Map<number, Message[]>; // live messages for conversations whose list is not loaded yet
   presence: Map<number, Presence>;
   typing: Map<number, Map<number, number>>; // convId -> userId -> expiry (ms)
   currentId: number | null;
@@ -54,6 +55,7 @@ export const initialState = (me: Me): State => ({
   users: new Map(),
   conversations: new Map(),
   messages: new Map(),
+  buffered: new Map(),
   presence: new Map(),
   typing: new Map(),
   currentId: null,
@@ -92,14 +94,18 @@ export function reduce(s: State, a: Action): State {
       return { ...s, currentId: a.id };
     case "presence":
       return { ...s, presence: new Map(s.presence).set(a.userId, a.presence) };
-    case "messages":
-      return { ...s, messages: new Map(s.messages).set(a.conversationId, mergeMessages(s.messages.get(a.conversationId) ?? [], a.messages)) };
+    case "messages": {
+      const buffered = new Map(s.buffered);
+      const early = buffered.get(a.conversationId) ?? [];
+      buffered.delete(a.conversationId);
+      return { ...s, buffered, messages: new Map(s.messages).set(a.conversationId, mergeMessages(s.messages.get(a.conversationId) ?? [], [...a.messages, ...early])) };
+    }
     case "message/new": {
       const m = a.message;
       const next = { ...s };
-      // Only lists already loaded are merged; others are fetched whole when opened.
       const list = s.messages.get(m.conversationId);
       if (list) next.messages = new Map(s.messages).set(m.conversationId, mergeMessages(list, [m]));
+      else next.buffered = new Map(s.buffered).set(m.conversationId, mergeMessages(s.buffered.get(m.conversationId) ?? [], [m]));
       const c = s.conversations.get(m.conversationId);
       if (c && m.id > (c.lastMessageId ?? 0)) {
         const quiet = m.userId === s.me.id || s.currentId === c.id;

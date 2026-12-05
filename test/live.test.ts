@@ -38,12 +38,31 @@ it("a server copy replaces the pending entry with the same clientId, and pending
   expect(out.map((m) => [m.id, m.clientId])).toEqual([[1, null], [4, null], [7, "a"], [0, "b"]]);
 });
 
-it("typing and unread bookkeeping", () => {
-  let s: State = { ...initialState(user), conversations: new Map([[5, conv(5)], [6, conv(6)]] as any), currentId: 6 };
-  s = reduce(s, { type: "message/new", message: msg(9) });
+const withConvs = (currentId: number): State => ({ ...initialState(user), conversations: new Map([[5, conv(5)], [6, conv(6)]] as any), currentId });
+
+it("a live message bumps unread and lastMessageId of another conversation; read zeroes unread", () => {
+  let s = reduce(withConvs(6), { type: "message/new", message: msg(9) });
   expect(s.conversations.get(5)).toMatchObject({ unread: 1, lastMessageId: 9 });
   s = reduce(s, { type: "read", conversationId: 5, lastReadId: 9 });
   expect(s.conversations.get(5)!.unread).toBe(0);
+});
+
+it("a live message does not bump unread in the open conversation or when it is mine", () => {
+  let s = reduce(withConvs(5), { type: "message/new", message: msg(9) });
+  expect(s.conversations.get(5)).toMatchObject({ unread: 0, lastMessageId: 9 });
+  s = reduce(withConvs(6), { type: "message/new", message: msg(9, { userId: user.id }) });
+  expect(s.conversations.get(5)).toMatchObject({ unread: 0, lastMessageId: 9 });
+});
+
+it("a live message for a conversation with no list yet is kept and merged when the list arrives", () => {
+  let s = reduce(withConvs(6), { type: "message/new", message: msg(12) });
+  s = reduce(s, { type: "message/new", message: msg(12) });
+  expect(s.messages.has(5)).toBe(false);
+  s = reduce(s, { type: "messages", conversationId: 5, messages: [msg(10), msg(11)] });
+  expect(ids(s.messages.get(5)!)).toEqual([10, 11, 12]);
+  s = reduce(s, { type: "messages", conversationId: 5, messages: [msg(10)] });
+  expect(ids(s.messages.get(5)!)).toEqual([10, 11, 12]);
+  expect(s.buffered.get(5)).toBeUndefined();
 });
 
 function setup(messages: Message[]) {
@@ -56,24 +75,84 @@ function setup(messages: Message[]) {
 }
 const flush = () => vi.advanceTimersByTimeAsync(0);
 
-it("opens wss /ws, catches up after the highest confirmed id in pages and refetches conversations", async () => {
+it("opens wss /ws, pages catch-up from the highest confirmed id and refetches conversations", async () => {
   vi.stubEnv("VITE_API_URL", "https://api.example.com");
-  const page1 = Array.from({ length: 100 }, (_, i) => msg(11 + i));
-  const calls = installFakeApi({
-    "GET /conversations/5/messages": (() => {
-      let n = 0;
-      return () => ({ json: n++ === 0 ? page1 : [msg(111)] });
-    })() as any,
-    "GET /conversations": { json: [conv(5)] },
-  });
+  const urls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (u: string) => {
+    urls.push(u);
+    const body = u.includes("after=10&") ? Array.from({ length: 100 }, (_, i) => msg(11 + i)) : u.includes("after=110&") ? [msg(111)] : u.endsWith("/conversations") ? [conv(5)] : [];
+    return new Response(JSON.stringify(body));
+  }));
   const { dispatch } = setup([msg(9), msg(10), msg(0, { clientId: "x", pending: "sending" })]);
   expect(last().url).toBe("wss://api.example.com/ws");
   last().open();
   await flush();
-  const gets = calls.filter((c) => c.path.startsWith("/conversations"));
-  expect(gets.map((c) => c.path)).toEqual(["/conversations/5/messages", "/conversations/5/messages", "/conversations"]);
+  expect(urls).toEqual([
+    "https://api.example.com/conversations/5/messages?after=10&limit=100",
+    "https://api.example.com/conversations/5/messages?after=110&limit=100",
+    "https://api.example.com/conversations",
+  ]);
   expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "loaded", conversations: [conv(5)] }));
   vi.unstubAllEnvs();
+});
+
+it("a failed catch-up request closes the socket so the backoff reconnect catches up again", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  let fail = true;
+  const urls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (u: string) => { urls.push(u); return fail ? new Response("{}", { status: 500 }) : new Response("[]"); }));
+  const { onSignedOut } = setup([msg(10)]);
+  last().open();
+  await flush();
+  expect(last().readyState).toBe(3);
+  fail = false;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(FakeSocket.all).toHaveLength(2);
+  last().open();
+  await flush();
+  expect(urls.filter((u) => u.includes("after=10"))).toHaveLength(2);
+  expect(onSignedOut).not.toHaveBeenCalled();
+});
+
+it("a 401 during catch-up signs out and does not reconnect", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 401 })));
+  const { onSignedOut } = setup([msg(10)]);
+  last().open();
+  await flush();
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(onSignedOut).toHaveBeenCalledTimes(1);
+  expect(FakeSocket.all).toHaveLength(1);
+});
+
+it("a reconnect during a burst, with events arriving while catch-up is in flight, ends with each message once in order", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const urls: string[] = [];
+  const server = Array.from({ length: 102 }, (_, i) => msg(11 + i)); // ids 11..112
+  vi.stubGlobal("fetch", vi.fn(async (u: string) => {
+    await gate;
+    urls.push(u);
+    if (!u.includes("/messages")) return new Response("[]");
+    const after = Number(/after=(\d+)/.exec(u)![1]);
+    return new Response(JSON.stringify(server.filter((m) => m.id > after).slice(0, 100)));
+  }));
+  let state: State = { ...initialState(user), messages: new Map([[5, Array.from({ length: 10 }, (_, i) => msg(1 + i))]]) };
+  stops.push(connectLive((a) => (state = reduce(state, a)), () => state, vi.fn()));
+  last().open();
+  await flush();
+  last().emit({ type: "message.created", message: msg(111) });
+  last().drop();
+  await vi.advanceTimersByTimeAsync(1000);
+  last().open();
+  await flush();
+  last().emit({ type: "message.created", message: msg(112) });
+  last().emit({ type: "message.created", message: msg(112) });
+  release();
+  await flush();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(ids(state.messages.get(5)!)).toEqual(Array.from({ length: 112 }, (_, i) => i + 1));
+  expect(urls.filter((u) => u.includes("/messages")).every((u) => u.includes("after=10&") || u.includes("after=110&"))).toBe(true);
 });
 
 it("catch-up asks for after=<highest id>", async () => {
