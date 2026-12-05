@@ -1,18 +1,37 @@
-import { useCallback, useEffect, useReducer, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { api, type User } from "../api";
 import ChannelBrowser from "../components/ChannelBrowser";
 import DetailsPanel from "../components/DetailsPanel";
 import NewChannel from "../components/NewChannel";
 import NewDM from "../components/NewDM";
+import QuickSwitcher from "../components/QuickSwitcher";
+import TypingIndicator from "../components/TypingIndicator";
 import Sidebar from "../components/Sidebar";
+import { connectLive } from "../live";
 import { conversationLabel, initialState, reduce, type Conversation, type Me } from "../state";
 
 export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut: () => void }) {
   const [state, dispatch] = useReducer(reduce, user, initialState);
-  const [dialog, setDialog] = useState<"browse" | "channel" | "dm" | null>(null);
+  const [dialog, setDialog] = useState<"browse" | "channel" | "dm" | "switch" | null>(null);
   const [showDetails, setShowDetails] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
+
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const signedOutRef = useRef(onSignedOut);
+  signedOutRef.current = onSignedOut;
+  useEffect(() => connectLive(dispatch, () => stateRef.current, () => signedOutRef.current()), []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setDialog("switch");
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
 
   const load = useCallback(() => {
     setLoadError("");
@@ -67,6 +86,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
               <button className="secondary" aria-expanded={showDetails} onClick={() => setShowDetails((v) => !v)}>Details</button>
             </header>
             <div className="messages" />
+            <TypingIndicator state={state} conversationId={current.id} />
           </>
         ) : (
           !loadError && <p className="muted">Select a conversation.</p>
@@ -84,6 +104,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
       {dialog === "browse" && (
         <ChannelBrowser joinedIds={new Set(state.conversations.keys())} onJoined={open} onClose={() => setDialog(null)} />
       )}
+      {dialog === "switch" && <QuickSwitcher state={state} onOpen={open} onClose={() => setDialog(null)} />}
       {dialog === "channel" && <NewChannel onCreated={open} onClose={() => setDialog(null)} />}
       {dialog === "dm" && <NewDM me={state.me} users={[...state.users.values()]} onCreated={open} onClose={() => setDialog(null)} />}
     </div>

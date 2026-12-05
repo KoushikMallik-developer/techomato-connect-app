@@ -23,6 +23,7 @@ export type Message = {
   editedAt: string | null;
   deletedAt: string | null;
   clientId: string | null;
+  pending?: "sending" | "failed"; // local only: id 0, not yet confirmed by the server
 };
 export type Presence = "online" | "away" | "offline";
 
@@ -37,12 +38,16 @@ export type State = {
 };
 
 export type Action =
-  | { type: "loaded"; users: User[]; conversations: Conversation[] }
+  | { type: "loaded"; users?: User[]; conversations: Conversation[] } // users omitted on a refetch
   | { type: "conversation"; conversation: Conversation } // create or update
   | { type: "conversation/removed"; id: number }
   | { type: "select"; id: number | null }
   | { type: "presence"; userId: number; presence: Presence }
-  | { type: "messages"; conversationId: number; messages: Message[] }; // merge by id
+  | { type: "messages"; conversationId: number; messages: Message[] } // merge (see mergeMessages)
+  | { type: "message/new"; message: Message } // live event: also bumps unread/lastMessageId
+  | { type: "member"; conversationId: number; userId: number; joined: boolean }
+  | { type: "typing"; conversationId: number; userId: number; until: number }
+  | { type: "read"; conversationId: number; lastReadId: number };
 
 export const initialState = (me: Me): State => ({
   me,
@@ -54,6 +59,18 @@ export const initialState = (me: Me): State => ({
   currentId: null,
 });
 
+// Confirmed messages by id ascending, then pending ones in the order added. A server copy replaces
+// the entry with the same id, else the pending entry with the same clientId, else is inserted.
+export function mergeMessages(list: Message[], incoming: Message[]): Message[] {
+  const confirmed = new Map(list.filter((m) => !m.pending).map((m) => [m.id, m]));
+  let pending = list.filter((m) => m.pending);
+  for (const m of incoming) {
+    if (m.clientId) pending = pending.filter((p) => p.clientId !== m.clientId);
+    confirmed.set(m.id, m);
+  }
+  return [...[...confirmed.values()].sort((x, y) => x.id - y.id), ...pending];
+}
+
 const byId = <T extends { id: number }>(xs: T[]) => new Map(xs.map((x) => [x.id, x]));
 
 export function reduce(s: State, a: Action): State {
@@ -62,7 +79,7 @@ export function reduce(s: State, a: Action): State {
       const conversations = byId(a.conversations);
       const keep = s.currentId !== null && conversations.has(s.currentId);
       const general = a.conversations.find((c) => c.kind === "channel" && c.name === "general");
-      return { ...s, users: byId(a.users), conversations, currentId: keep ? s.currentId : (general ?? a.conversations[0])?.id ?? null };
+      return { ...s, users: a.users ? byId(a.users) : s.users, conversations, currentId: keep ? s.currentId : (general ?? a.conversations[0])?.id ?? null };
     }
     case "conversation":
       return { ...s, conversations: new Map(s.conversations).set(a.conversation.id, a.conversation) };
@@ -75,9 +92,36 @@ export function reduce(s: State, a: Action): State {
       return { ...s, currentId: a.id };
     case "presence":
       return { ...s, presence: new Map(s.presence).set(a.userId, a.presence) };
-    case "messages": {
-      const merged = byId([...(s.messages.get(a.conversationId) ?? []), ...a.messages]);
-      return { ...s, messages: new Map(s.messages).set(a.conversationId, [...merged.values()].sort((x, y) => x.id - y.id)) };
+    case "messages":
+      return { ...s, messages: new Map(s.messages).set(a.conversationId, mergeMessages(s.messages.get(a.conversationId) ?? [], a.messages)) };
+    case "message/new": {
+      const m = a.message;
+      const next = { ...s };
+      // Only lists already loaded are merged; others are fetched whole when opened.
+      const list = s.messages.get(m.conversationId);
+      if (list) next.messages = new Map(s.messages).set(m.conversationId, mergeMessages(list, [m]));
+      const c = s.conversations.get(m.conversationId);
+      if (c && m.id > (c.lastMessageId ?? 0)) {
+        const quiet = m.userId === s.me.id || s.currentId === c.id;
+        next.conversations = new Map(s.conversations).set(c.id, { ...c, lastMessageId: m.id, unread: quiet ? c.unread : c.unread + 1 });
+      }
+      return next;
+    }
+    case "member": {
+      const c = s.conversations.get(a.conversationId);
+      if (!c) return s;
+      const memberIds = c.memberIds.filter((id) => id !== a.userId);
+      if (a.joined) memberIds.push(a.userId);
+      return { ...s, conversations: new Map(s.conversations).set(c.id, { ...c, memberIds }) };
+    }
+    case "typing": {
+      const inConv = new Map(s.typing.get(a.conversationId)).set(a.userId, a.until);
+      return { ...s, typing: new Map(s.typing).set(a.conversationId, inConv) };
+    }
+    case "read": {
+      const c = s.conversations.get(a.conversationId);
+      if (!c) return s;
+      return { ...s, conversations: new Map(s.conversations).set(c.id, { ...c, lastReadId: a.lastReadId, unread: 0 }) };
     }
   }
 }
