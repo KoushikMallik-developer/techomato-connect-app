@@ -8,6 +8,7 @@ export type Conversation = {
   topic: string;
   isPrivate: boolean;
   archivedAt: string | null;
+  createdBy: number | null;
   memberIds: number[];
   unread: number;
   lastReadId: number | null;

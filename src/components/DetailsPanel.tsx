@@ -52,7 +52,7 @@ export default function DetailsPanel({ state, conv, onUpdated, onGone }: { state
       {isChannel && !isGeneral && (
         <div className="stack">
           <button className="secondary" onClick={() => run(async () => { await api("POST", `${base}/leave`); onGone(conv.id); }, "Could not leave")}>Leave channel</button>
-          <button className="danger" onClick={() => run(async () => { await api("POST", `${base}/archive`); onGone(conv.id); }, "Could not archive")}>Archive channel</button>
+          {(conv.createdBy === state.me.id || state.me.isAdmin) && <button className="danger" onClick={() => run(async () => { await api("POST", `${base}/archive`); onGone(conv.id); }, "Could not archive")}>Archive channel</button>}
         </div>
       )}
     </aside>

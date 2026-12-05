@@ -72,3 +72,15 @@ it("#general has no Leave or Archive; other channels do, and leaving removes the
   await userEvent.click(screen.getByRole("button", { name: "Leave channel" }));
   expect(within(nav).queryByRole("button", { name: /random/ })).not.toBeInTheDocument();
 });
+
+it.each([
+  ["the creator", { json: user }, 1, true],
+  ["an admin", { json: { ...user, isAdmin: true } }, 7, true],
+  ["another member", { json: user }, 7, false],
+])("Archive for %s: shown=%s", async (_who, me, createdBy, shown) => {
+  installFakeApi({ ...base, "GET /me": me, "GET /conversations": { json: [general, conv(4, { name: "random", createdBy })] } });
+  render(<App />);
+  await userEvent.click(await within(await screen.findByRole("navigation", { name: "Conversations" })).findByRole("button", { name: /random/ }));
+  await screen.findByRole("button", { name: "Leave channel" });
+  expect(!!screen.queryByRole("button", { name: "Archive channel" })).toBe(shown);
+});
