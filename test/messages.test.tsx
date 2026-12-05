@@ -176,8 +176,6 @@ it("an edit in progress does not leak into a conversation opened from the channe
 });
 
 it("typing in the composer sends one throttled typing event", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] }); // earlier tests already typed: step past the 2 s throttle
-  vi.setSystemTime(Date.now() + 60_000);
   installFakeSocket();
   installFakeApi(base([msg(1, 1, "mine", "2026-01-05T10:00:00Z")]));
   render(<App />);
@@ -199,4 +197,7 @@ it("does not send typing while editing a message", async () => {
   await waitFor(() => expect(box).toHaveValue("mine"));
   await userEvent.type(box, "x");
   expect(last().sent.filter((e) => e.type === "typing")).toEqual([]);
+  await userEvent.keyboard("{Escape}"); // control: once not editing, typing does send
+  await userEvent.type(box, "y");
+  expect(last().sent.filter((e) => e.type === "typing")).toEqual([{ type: "typing", conversationId: 1 }]);
 });

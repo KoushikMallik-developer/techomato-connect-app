@@ -21,6 +21,7 @@ export function connectLive(dispatch: (a: Action) => void, getState: () => State
   let ws: WebSocket | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let attempt = 0;
+  lastTyping = 0; // a new session starts unthrottled
   let closed = false;
   let lastActive = 0;
   // Per conversation: the id everything up to which is known to be held. Live events do not move it
