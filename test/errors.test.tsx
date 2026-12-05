@@ -27,7 +27,7 @@ it("turns a network failure into ApiError status 0", async () => {
 
 it("turns a non-JSON error body into ApiError with the status", async () => {
   installFakeApi({ "GET /x": { status: 502, text: "<html>Bad gateway</html>" } });
-  const err = await api("GET", "/x").catch((e: ApiError) => e);
+  const err = (await api("GET", "/x").catch((e) => e)) as ApiError;
   expect(err).toBeInstanceOf(ApiError);
   expect(err.status).toBe(502);
   expect(err.message).not.toContain("<html>");
