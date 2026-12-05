@@ -1,9 +1,28 @@
-import { useState } from "react";
+import { useCallback, useEffect, useReducer, useState } from "react";
 import { api, type User } from "../api";
+import ChannelBrowser from "../components/ChannelBrowser";
+import DetailsPanel from "../components/DetailsPanel";
+import NewChannel from "../components/NewChannel";
+import NewDM from "../components/NewDM";
+import Sidebar from "../components/Sidebar";
+import { conversationLabel, initialState, reduce, type Conversation, type Me } from "../state";
 
-// Placeholder: Task 10 replaces this with the real workspace layout.
-export default function Workspace({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
+export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut: () => void }) {
+  const [state, dispatch] = useReducer(reduce, user, initialState);
+  const [dialog, setDialog] = useState<"browse" | "channel" | "dm" | null>(null);
+  const [showDetails, setShowDetails] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
+
+  const load = useCallback(() => {
+    setLoadError("");
+    Promise.all([api<User[]>("GET", "/users"), api<Conversation[]>("GET", "/conversations")]).then(
+      ([users, conversations]) => dispatch({ type: "loaded", users, conversations }),
+      (e) => setLoadError(e instanceof Error ? e.message : "Could not load your conversations"),
+    );
+  }, []);
+  useEffect(load, [load]);
+
   async function signOut() {
     setError("");
     try {
@@ -13,14 +32,60 @@ export default function Workspace({ user, onSignedOut }: { user: User; onSignedO
       setError(e instanceof Error ? e.message : "Could not sign out");
     }
   }
+
+  // Create/join: add it to the sidebar, open it and close the dialog.
+  const open = (conversation: Conversation) => {
+    dispatch({ type: "conversation", conversation });
+    dispatch({ type: "select", id: conversation.id });
+    setDialog(null);
+  };
+  const current = state.currentId === null ? undefined : state.conversations.get(state.currentId);
+
   return (
-    <main className="center">
-      <div className="card">
-        <p>Signed in as</p>
-        <strong>{user.displayName}</strong>
+    <div className="workspace">
+      <Sidebar
+        state={state}
+        onSelect={(id) => dispatch({ type: "select", id })}
+        onBrowse={() => setDialog("browse")}
+        onNewChannel={() => setDialog("channel")}
+        onNewDM={() => setDialog("dm")}
+        onSignOut={signOut}
+      />
+      <main className="pane">
         {error && <p role="alert" className="error">{error}</p>}
-        <button onClick={signOut}>Sign out</button>
-      </div>
-    </main>
+        {loadError && (
+          <p className="error">
+            {loadError} <button onClick={load}>Retry</button>
+          </p>
+        )}
+        {current ? (
+          <>
+            <header className="convhead">
+              <h1>{current.kind === "channel" ? `#${current.name}` : conversationLabel(current, state)}</h1>
+              {current.topic && <span className="muted">{current.topic}</span>}
+              <span className="muted">{current.memberIds.length} members</span>
+              <button className="secondary" aria-expanded={showDetails} onClick={() => setShowDetails((v) => !v)}>Details</button>
+            </header>
+            <div className="messages" />
+          </>
+        ) : (
+          !loadError && <p className="muted">Select a conversation.</p>
+        )}
+      </main>
+      {current && showDetails && (
+        <DetailsPanel
+          key={current.id}
+          state={state}
+          conv={current}
+          onUpdated={(conversation) => dispatch({ type: "conversation", conversation })}
+          onGone={(id) => dispatch({ type: "conversation/removed", id })}
+        />
+      )}
+      {dialog === "browse" && (
+        <ChannelBrowser joinedIds={new Set(state.conversations.keys())} onJoined={open} onClose={() => setDialog(null)} />
+      )}
+      {dialog === "channel" && <NewChannel onCreated={open} onClose={() => setDialog(null)} />}
+      {dialog === "dm" && <NewDM me={state.me} users={[...state.users.values()]} onCreated={open} onClose={() => setDialog(null)} />}
+    </div>
   );
 }
