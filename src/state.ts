@@ -40,6 +40,7 @@ export type State = {
 
 export type Action =
   | { type: "loaded"; users?: User[]; conversations: Conversation[] } // users omitted on a refetch
+  | { type: "users"; users: User[] } // refreshed people list
   | { type: "conversation"; conversation: Conversation } // create or update
   | { type: "conversation/removed"; id: number }
   | { type: "select"; id: number | null }
@@ -92,6 +93,8 @@ export function reduce(s: State, a: Action): State {
       const general = a.conversations.find((c) => c.kind === "channel" && c.name === "general");
       return { ...s, users: a.users ? byId(a.users) : s.users, conversations, currentId: keep ? s.currentId : (general ?? a.conversations[0])?.id ?? null };
     }
+    case "users":
+      return { ...s, users: byId(a.users) };
     case "conversation": {
       // live events omit the per-person fields, so keep my own copy of them
       const old = s.conversations.get(a.conversation.id);

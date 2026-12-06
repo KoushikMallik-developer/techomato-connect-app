@@ -19,6 +19,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<Message | null>(null);
+  const [chatOpen, setChatOpen] = useState(false); // narrow screens show the list or the chat
 
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -45,6 +46,19 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   }, []);
   useEffect(load, [load]);
 
+  // A message from someone we do not know yet: refetch the people list. Each unknown id is asked about
+  // once, so concurrent events coalesce into one request and a deleted user cannot cause a loop.
+  const asked = useRef(new Set<number>());
+  useEffect(() => {
+    if (state.users.size === 0) return;
+    const unknown = new Set<number>();
+    for (const map of [state.messages, state.buffered])
+      for (const list of map.values()) for (const m of list) if (!state.users.has(m.userId) && !asked.current.has(m.userId)) unknown.add(m.userId);
+    if (unknown.size === 0) return;
+    unknown.forEach((id) => asked.current.add(id));
+    api<User[]>("GET", "/users").then((users) => dispatch({ type: "users", users }), () => asked.current.clear());
+  }, [state.messages, state.buffered, state.users]);
+
   async function signOut() {
     setError("");
     try {
@@ -59,16 +73,20 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   const open = (conversation: Conversation) => {
     dispatch({ type: "conversation", conversation });
     dispatch({ type: "select", id: conversation.id });
+    setChatOpen(true);
     setDialog(null);
   };
   const current = state.currentId === null ? undefined : state.conversations.get(state.currentId);
   useEffect(() => setEditing(null), [current?.id]); // an edit belongs to one conversation
 
   return (
-    <div className="workspace">
+    <div className={`workspace${chatOpen ? " show-chat" : ""}`}>
       <Sidebar
         state={state}
-        onSelect={(id) => dispatch({ type: "select", id })}
+        onSelect={(id) => {
+          dispatch({ type: "select", id });
+          setChatOpen(true);
+        }}
         onBrowse={() => setDialog("browse")}
         onNewChannel={() => setDialog("channel")}
         onNewDM={() => setDialog("dm")}
@@ -84,6 +102,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
         {current ? (
           <>
             <header className="convhead">
+              <button className="secondary back" onClick={() => setChatOpen(false)}>Back</button>
               <h1>{current.kind === "channel" ? `#${current.name}` : conversationLabel(current, state)}</h1>
               {current.topic && <span className="muted">{current.topic}</span>}
               <span className="muted">{current.memberIds.length} members</span>

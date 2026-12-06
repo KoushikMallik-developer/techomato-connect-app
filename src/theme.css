@@ -66,7 +66,16 @@ button.danger { background: var(--error); color: var(--bg); }
 .plain { display: grid; gap: .25rem; }
 .check { display: flex; align-items: center; gap: .5rem; font-weight: 400; }
 fieldset { border: 1px solid var(--border); border-radius: 8px; display: grid; gap: .25rem; }
-@media (max-width: 720px) { .workspace { flex-direction: column; } .sidebar, .details { width: auto; } }
+.back { display: none; }
+@media (max-width: 700px) {
+  .workspace { height: 100vh; }
+  .sidebar { width: auto; flex: 1; border-right: 0; overflow-y: auto; }
+  .pane, .details { display: none; }
+  .workspace.show-chat .sidebar { display: none; }
+  .workspace.show-chat .pane { display: flex; height: 100vh; }
+  .workspace.show-chat .details { display: none; }
+  .back { display: inline-block; }
+}
 
 .messages { overflow-y: auto; padding: .5rem 1rem; }
 .message { padding: .1rem 0; position: relative; }
