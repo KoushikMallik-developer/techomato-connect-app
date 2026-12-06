@@ -57,6 +57,7 @@ export type State = {
   pinsVersion: number; // bumped by pin events so an open pin list refetches
   huddles: Map<number, number[]>; // conversation id -> people in its huddle
   ring: { conversationId: number; fromUserId: number } | null; // an incoming call
+  declined: { conversationId: number; userId: number } | null; // someone turned down my call
 };
 
 export type Action =
@@ -88,7 +89,9 @@ export type Action =
   | { type: "huddles"; list: { conversationId: number; userIds: number[] }[] }
   | { type: "huddle"; conversationId: number; userIds: number[] }
   | { type: "ring"; conversationId: number; fromUserId: number }
-  | { type: "ring/clear" };
+  | { type: "ring/clear" }
+  | { type: "threadsUnread" } // a reply arrived in a thread I follow
+  | { type: "declined"; conversationId: number; userId: number };
 
 export const initialState = (me: Me): State => ({
   me,
@@ -105,6 +108,7 @@ export const initialState = (me: Me): State => ({
   pinsVersion: 0,
   huddles: new Map(),
   ring: null,
+  declined: null,
 });
 
 /** Applies f to every shown copy of message `id`: channel lists, thread parents and replies. */
@@ -124,16 +128,6 @@ export function toggleReaction(m: Message, emoji: string, userId: number, added:
   } else if (r) r.userIds = r.userIds.filter((id) => id !== userId);
   return { ...m, reactions: list.map((x) => ({ ...x, count: x.userIds.length })).filter((x) => x.count > 0) };
 }
-
-/** Did I start or reply in this thread (so I follow it)? */
-export function followsThread(s: State, parent: Message): boolean {
-  return parent.userId === s.me.id || (parent.replyUserIds ?? []).includes(s.me.id);
-}
-
-const findMessage = (s: State, id: number): Message | undefined => {
-  for (const l of s.messages.values()) for (const m of l) if (m.id === id && !m.pending) return m;
-  return s.threads.get(id)?.parent;
-};
 
 // Confirmed messages by id ascending, then pending ones in the order added. A server copy replaces
 // the entry with the same id, else the pending entry with the same clientId, else is inserted.
@@ -167,7 +161,14 @@ export function reduce(s: State, a: Action): State {
     case "conversation": {
       // live events omit the per-person fields, so keep my own copy of them
       const old = s.conversations.get(a.conversation.id);
-      const c = { ...a.conversation, unread: a.conversation.unread ?? old?.unread ?? 0, lastReadId: a.conversation.lastReadId ?? old?.lastReadId ?? null };
+      const c = {
+        ...a.conversation,
+        unread: a.conversation.unread ?? old?.unread ?? 0,
+        lastReadId: a.conversation.lastReadId ?? old?.lastReadId ?? null,
+        mentions: a.conversation.mentions ?? old?.mentions,
+        notify: a.conversation.notify ?? old?.notify,
+        muted: a.conversation.muted ?? old?.muted,
+      };
       return { ...s, conversations: new Map(s.conversations).set(c.id, c) };
     }
     case "conversation/removed": {
@@ -204,8 +205,6 @@ export function reduce(s: State, a: Action): State {
       if (m.parentId) {
         const t = s.threads.get(m.parentId);
         if (t) next.threads = new Map(s.threads).set(m.parentId, { ...t, replies: mergeMessages(t.replies, [m]) });
-        const parent = findMessage(s, m.parentId);
-        if (m.userId !== s.me.id && parent && followsThread(s, parent)) next.threadsUnread = true;
         if (!m.alsoInChannel) return next; // a reply only in its thread does not touch the channel list or unread
       }
       const list = s.messages.get(m.conversationId);
@@ -265,8 +264,14 @@ export function reduce(s: State, a: Action): State {
       return { ...s, threadsUnread: false };
     case "pins":
       return { ...s, pinsVersion: s.pinsVersion + 1 };
-    case "huddles":
-      return { ...s, huddles: new Map(a.list.map((h) => [h.conversationId, h.userIds])) };
+    case "huddles": {
+      const huddles = new Map(a.list.map((h) => [h.conversationId, h.userIds]));
+      return { ...s, huddles, ring: s.ring && huddles.has(s.ring.conversationId) ? s.ring : null }; // a call that ended while away
+    }
+    case "threadsUnread":
+      return { ...s, threadsUnread: true };
+    case "declined":
+      return a.userId === s.me.id ? { ...s, ring: s.ring?.conversationId === a.conversationId ? null : s.ring } : { ...s, declined: { conversationId: a.conversationId, userId: a.userId } };
     case "huddle": {
       const huddles = new Map(s.huddles);
       if (a.userIds.length) huddles.set(a.conversationId, a.userIds);

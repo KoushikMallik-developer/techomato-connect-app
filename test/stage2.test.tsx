@@ -2,7 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { renderMarkdown } from "../src/markdown";
-import { namesFor, shouldNotify } from "../src/notify";
+import { namesFor, shouldNotify, shouldNotifyReply } from "../src/notify";
 import { initialState, reduce, type Conversation, type Message, type State } from "../src/state";
 import { user } from "./fakeApi";
 import { conv, person } from "./helpers";
@@ -23,7 +23,6 @@ it("a thread reply stays out of the channel list and unread count, but reaches a
   expect(s.messages.get(1)!.map((m) => m.id)).toEqual([10, 11]);
   expect(s.conversations.get(1)!.unread).toBe(0);
   expect(s.threads.get(10)!.replies.map((m) => m.id)).toEqual([12]);
-  expect(s.threadsUnread).toBe(true); // I started that thread
   s = reduce(s, { type: "message/new", message: msg(13, { parentId: 10, alsoInChannel: true }) });
   expect(s.messages.get(1)!.map((m) => m.id)).toEqual([10, 11, 13]);
   expect(s.conversations.get(1)!.unread).toBe(1);
@@ -64,11 +63,15 @@ it("shouldNotify follows the conversation's settings", () => {
     [{ kind: "dm", notify: "nothing" }, { body: "<@1>" }, false],
     [{ kind: "dm", notify: "all", muted: true }, {}, false],
     [{ kind: "dm", notify: "all" }, { userId: 1 }, false], // my own
-    [{ kind: "channel", notify: "mentions" }, { parentId: 10 }, true], // reply in my thread
-    [{ kind: "channel", notify: "mentions" }, { parentId: 11 }, false], // someone else's thread
+    [{ kind: "channel", notify: "all" }, { parentId: 10 }, false], // replies come through thread.reply instead
+    [{ kind: "channel", notify: "mentions" }, { parentId: 10, body: "<@1>" }, true], // unless they mention me
     [{ kind: "channel", notify: "mentions" }, { body: "<!here> lunch" }, true],
   ];
   for (const [c, m, want] of cases) expect(shouldNotify(world(c), msg(50, m)), JSON.stringify([c, m])).toBe(want);
+  // a reply in a followed thread: notify unless quiet, or already notified as a mention
+  expect(shouldNotifyReply(world({ notify: "mentions" }), msg(50, { parentId: 10 }))).toBe(true);
+  expect(shouldNotifyReply(world({ notify: "mentions", muted: true }), msg(50, { parentId: 10 }))).toBe(false);
+  expect(shouldNotifyReply(world({ notify: "mentions" }), msg(50, { parentId: 10, body: "<@1>" }))).toBe(false);
 });
 
 import userEvent from "@testing-library/user-event";

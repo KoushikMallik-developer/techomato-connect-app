@@ -69,13 +69,14 @@ function Dock({ title, onLeave, onOpen }: { title: string; onLeave: () => void; 
 }
 
 /** The huddle I am in: stays connected while I move around; shown as a panel or a small dock. */
-export default function Huddle({ active, title, expanded, onExpand, onMinimize, onLeave }: {
+export default function Huddle({ active, title, expanded, onExpand, onMinimize, onLeave, onError }: {
   active: ActiveHuddle;
   title: string;
   expanded: boolean;
   onExpand: () => void;
   onMinimize: () => void;
   onLeave: () => void;
+  onError: (message: string) => void;
 }) {
   const id = active.conversationId;
   useEffect(() => {
@@ -89,7 +90,8 @@ export default function Huddle({ active, title, expanded, onExpand, onMinimize, 
     onLeave();
   };
   return (
-    <LiveKitRoom serverUrl={active.url} token={active.token} connect audio video={active.video} onDisconnected={leave} style={{ display: "contents" }}>
+    <LiveKitRoom serverUrl={active.url} token={active.token} connect audio video={active.video} onDisconnected={leave}
+      onError={(e) => { onError(`The call could not connect: ${e.message}`); leave(); }} style={{ display: "contents" }}>
       <RoomAudioRenderer />
       {expanded ? <Stage title={title} onLeave={leave} onMinimize={onMinimize} /> : <Dock title={title} onLeave={leave} onOpen={onExpand} />}
     </LiveKitRoom>

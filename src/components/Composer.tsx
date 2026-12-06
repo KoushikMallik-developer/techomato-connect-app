@@ -61,11 +61,16 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
   }, [editing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const q = query?.toLowerCase() ?? "";
+  // Two people with one name get their address in the label, so each label means one person.
+  const nameCount = new Map<string, number>();
+  for (const u of state.users.values()) nameCount.set(u.displayName, (nameCount.get(u.displayName) ?? 0) + 1);
+  const personLabel = (u: { displayName: string; email: string }) =>
+    `@${u.displayName}${(nameCount.get(u.displayName) ?? 0) > 1 ? ` (${u.email.split("@")[0]})` : ""}`;
   const options: Option[] = query === null ? [] : [
     ...(conv.kind === "channel" ? ["here", "channel"].filter((s) => s.startsWith(q)).map((s) => ({ label: `@${s}`, token: `<!${s}>`, note: s === "here" ? "people online" : "everyone here" })) : []),
     ...[...state.users.values()]
       .filter((u) => !u.deactivatedAt && (u.displayName.toLowerCase().includes(q) || u.email.toLowerCase().startsWith(q)))
-      .map((u) => ({ label: `@${u.displayName}`, token: `<@${u.id}>`, note: conv.memberIds.includes(u.id) ? undefined : "not in this conversation" })),
+      .map((u) => ({ label: personLabel(u), token: `<@${u.id}>`, note: conv.memberIds.includes(u.id) ? undefined : "not in this conversation" })),
     ...[...state.groups.values()].filter((g) => g.handle.includes(q)).map((g) => ({ label: `@${g.handle}`, token: `<!group:${g.id}>`, note: g.name })),
   ].slice(0, 8);
   const at = Math.min(sel, options.length - 1);
@@ -100,12 +105,22 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
     setUploads((l) => l.filter((x) => x.key !== u.key));
   };
 
-  /** Names chosen from the list become tokens; longest first so "@Asha Rao" wins over "@Asha". */
-  const toTokens = (s: string) => [...picks].sort((a, b) => b[0].length - a[0].length).reduce((t, [l, tok]) => t.split(l).join(tok), s);
+  /** Names chosen from the list become tokens, only as whole words; longest first so "@Asha Rao" wins over "@Asha". */
+  const toTokens = (s: string) =>
+    [...picks].sort((a, b) => b[0].length - a[0].length).reduce((t, [l, tok]) => {
+      const safe = l.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return t.replace(new RegExp(`(^|\\s)${safe}(?=$|[\\s.,!?:;)])`, "g"), (_m, pre) => pre + tok);
+    }, s);
+  const clear = () => {
+    setText("");
+    setPicks(new Map());
+    setUploads([]);
+  };
 
   async function submit() {
     const body = toTokens(text.trim());
     if (uploads.some((u) => !u.file && !u.error)) return setError("Wait for the uploads to finish");
+    if (uploads.some((u) => u.error)) return setError("Remove the files that failed to upload first");
     const fileIds = uploads.flatMap((u) => (u.file ? [u.file.id] : []));
     if (!body && !fileIds.length) return;
     if (body.length > 10000) return setError("Message is too long (10,000 characters at most)");
@@ -115,7 +130,7 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
         const message = await api<Message>("PATCH", `/messages/${editing.id}`, { body });
         dispatch(message.parentId && !message.alsoInChannel ? { type: "message/patch", message } : { type: "messageEdited", conversationId: conv.id, message });
         onEdit(null);
-        setText("");
+        clear();
       } catch (e) {
         setError(e instanceof Error ? e.message : "Could not save the edit");
       }
@@ -126,16 +141,14 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
       try {
         const message = await api<Message>("POST", `/conversations/${conv.id}/messages`, { body, clientId: crypto.randomUUID(), parentId, alsoInChannel, fileIds });
         dispatch({ type: "message/new", message });
-        setText("");
-        setUploads([]);
+        clear();
         setAlsoInChannel(false);
       } catch (e) {
         setError(e instanceof Error ? e.message : "Could not send the reply");
       }
       return;
     }
-    setText("");
-    setUploads([]);
+    clear();
     void sendMessage(dispatch, conv, {
       id: 0, conversationId: conv.id, userId: state.me.id, body, createdAt: new Date().toISOString(),
       editedAt: null, deletedAt: null, clientId: crypto.randomUUID(), pending: "sending",

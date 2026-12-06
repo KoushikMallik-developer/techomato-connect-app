@@ -1,5 +1,5 @@
 import { mentionText, type Names } from "./markdown";
-import { followsThread, type Message, type State } from "./state";
+import type { Message, State } from "./state";
 
 /** Name lookups for rendering mention tokens. */
 export function namesFor(s: State): Names {
@@ -14,16 +14,23 @@ export function mentionsMe(s: State, body: string): boolean {
   return false;
 }
 
+const quiet = (s: State, m: Message) => {
+  const c = s.conversations.get(m.conversationId);
+  return m.userId === s.me.id || !c || !!c.muted || c.notify === "nothing";
+};
+
 /** Whether a new message deserves a desktop notification, by the conversation's settings. */
 export function shouldNotify(s: State, m: Message): boolean {
-  const c = s.conversations.get(m.conversationId);
-  if (m.userId === s.me.id || !c || c.muted || c.notify === "nothing") return false;
+  if (quiet(s, m)) return false;
   if (mentionsMe(s, m.body)) return true;
-  if (m.parentId) {
-    const parent = [...(s.messages.get(m.conversationId) ?? [])].find((x) => x.id === m.parentId) ?? s.threads.get(m.parentId)?.parent;
-    return !!parent && followsThread(s, parent);
-  }
+  if (m.parentId) return false; // replies notify followers through the thread.reply event (shouldNotifyReply)
+  const c = s.conversations.get(m.conversationId)!;
   return (c.notify ?? (c.kind === "dm" ? "all" : "mentions")) === "all";
+}
+
+/** A reply in a thread I follow; a reply that mentions me was already announced by shouldNotify. */
+export function shouldNotifyReply(s: State, m: Message): boolean {
+  return !quiet(s, m) && !mentionsMe(s, m.body);
 }
 
 /** Shows a desktop notification while Connect is in a background tab. */

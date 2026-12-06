@@ -22,6 +22,7 @@ export function connectLive(
   getState: () => State,
   onSignedOut: () => void,
   onNewMessage: (m: Message) => void = () => {}, // a message from someone else arrived live (for notifications)
+  onThreadReply: (m: Message) => void = () => {}, // a reply in a thread I follow
 ): () => void {
   let ws: WebSocket | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -105,6 +106,11 @@ export function connectLive(
         return dispatch({ type: "huddle", conversationId: e.conversationId, userIds: e.userIds });
       case "huddle.ring":
         return dispatch({ type: "ring", conversationId: e.conversationId, fromUserId: e.fromUserId });
+      case "huddle.declined":
+        return dispatch({ type: "declined", conversationId: e.conversationId, userId: e.userId });
+      case "thread.reply":
+        dispatch({ type: "threadsUnread" });
+        return onThreadReply(e.message);
       case "conversation.created":
       case "conversation.updated":
         return dispatch({ type: "conversation", conversation: e.conversation });

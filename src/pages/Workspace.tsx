@@ -17,7 +17,7 @@ import IncomingCall from "../components/IncomingCall";
 
 const Huddle = lazy(() => import("../components/Huddle")); // LiveKit is large: load it with the first call
 import { connectLive } from "../live";
-import { shouldNotify, showNotification } from "../notify";
+import { shouldNotify, shouldNotifyReply, showNotification } from "../notify";
 import { conversationLabel, initialState, reduce, type Conversation, type Group, type Me, type Message } from "../state";
 
 const NARROW = "(max-width: 700px)"; // keep in step with theme.css
@@ -53,12 +53,15 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   const signedOutRef = useRef(onSignedOut);
   signedOutRef.current = onSignedOut;
   const openAt = useRef<(convId: number, parentId?: number) => void>(() => {});
-  useEffect(() => connectLive(dispatch, () => stateRef.current, () => signedOutRef.current(), (m) => {
-    const s = stateRef.current;
-    const c = s.conversations.get(m.conversationId);
-    if (!c || !shouldNotify(s, m)) return;
-    showNotification(s, m, c.kind === "channel" ? `#${c.name}` : conversationLabel(c, s), () => openAt.current(c.id, m.parentId ?? undefined));
-  }), []);
+  useEffect(() => {
+    const notifyIf = (check: (s: typeof state, m: Message) => boolean) => (m: Message) => {
+      const s = stateRef.current;
+      const c = s.conversations.get(m.conversationId);
+      if (!c || !check(s, m)) return;
+      showNotification(s, m, c.kind === "channel" ? `#${c.name}` : conversationLabel(c, s), () => openAt.current(c.id, m.parentId ?? undefined));
+    };
+    return connectLive(dispatch, () => stateRef.current, () => signedOutRef.current(), notifyIf(shouldNotify), notifyIf(shouldNotifyReply));
+  }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -75,10 +78,14 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
 
   const load = useCallback(() => {
     setLoadError("");
-    Promise.all([api<User[]>("GET", "/users"), api<Conversation[]>("GET", "/conversations"), api<Group[]>("GET", "/groups").catch(() => [])]).then(
-      ([users, conversations, groups]) => {
+    Promise.all([
+      api<User[]>("GET", "/users"), api<Conversation[]>("GET", "/conversations"),
+      api<Group[]>("GET", "/groups").catch(() => []), api<unknown[]>("GET", "/threads").catch(() => []),
+    ]).then(
+      ([users, conversations, groups, threads]) => {
         dispatch({ type: "loaded", users, conversations });
         dispatch({ type: "groups", groups });
+        if (threads.length) dispatch({ type: "threadsUnread" });
       },
       (e) => setLoadError(e instanceof Error ? e.message : "Could not load your conversations"),
     );
@@ -102,6 +109,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   async function signOut() {
     setError("");
     try {
+      await leaveHuddle(); // while still signed in, so the server hears it
       await api("POST", "/auth/logout");
       onSignedOut();
     } catch (e) {
@@ -155,7 +163,15 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
     setHuddleOpen(false);
     if (h) await api("POST", `/conversations/${h.conversationId}/huddle/leave`).catch(() => {});
   }
+  // Closing the tab tells the server at once, instead of others seeing me in the call for 30 s.
+  useEffect(() => {
+    if (!huddle) return;
+    const onHide = () => void fetch(`${import.meta.env.VITE_API_URL ?? ""}/conversations/${huddle.conversationId}/huddle/leave`, { method: "POST", credentials: "include", keepalive: true });
+    window.addEventListener("pagehide", onHide);
+    return () => window.removeEventListener("pagehide", onHide);
+  }, [huddle]);
   const huddleHere = current ? state.huddles.get(current.id) ?? [] : [];
+  const declinedBy = huddle && state.declined?.conversationId === huddle.conversationId ? state.users.get(state.declined.userId)?.displayName : undefined;
   const inThisHuddle = !!current && huddle?.conversationId === current.id;
   useEffect(() => setEditing(null), [current?.id]); // an edit belongs to one conversation
 
@@ -174,6 +190,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
       />
       <main className="pane">
         {error && <p role="alert" className="error">{error}</p>}
+        {declinedBy && <p role="status" className="muted">{declinedBy} declined the call.</p>}
         {loadError && (
           <p className="error">
             {loadError} <button onClick={load}>Retry</button>
@@ -214,7 +231,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
       {huddle && (
         <Suspense fallback={<p className="huddle-dock" role="status">Connecting to the huddle…</p>}>
           <Huddle key={huddle.token} active={huddle} title={label(huddle.conversationId)} expanded={side === "huddle"}
-            onExpand={() => setHuddleOpen(true)} onMinimize={() => setHuddleOpen(false)} onLeave={() => void leaveHuddle()} />
+            onExpand={() => setHuddleOpen(true)} onMinimize={() => setHuddleOpen(false)} onLeave={() => void leaveHuddle()} onError={setError} />
         </Suspense>
       )}
       {state.ring && huddle?.conversationId !== state.ring.conversationId && (
