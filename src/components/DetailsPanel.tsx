@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "../api";
 import { conversationLabel, type Conversation, type State } from "../state";
 
-export default function DetailsPanel({ state, conv, onUpdated, onGone }: { state: State; conv: Conversation; onUpdated: (c: Conversation) => void; onGone: (id: number) => void }) {
+export default function DetailsPanel({ state, conv, onUpdated, onGone, onBack }: { state: State; conv: Conversation; onUpdated: (c: Conversation) => void; onGone: (id: number) => void; onBack?: () => void }) {
   const [topic, setTopic] = useState(conv.topic);
   const [invitee, setInvitee] = useState("");
   const [error, setError] = useState("");
@@ -22,6 +22,7 @@ export default function DetailsPanel({ state, conv, onUpdated, onGone }: { state
 
   return (
     <aside className="details" aria-label="Details">
+      {onBack && <button className="secondary back" onClick={onBack}>Back</button>}
       <h2>{conversationLabel(conv, state)}</h2>
       {error && <p role="alert" className="error">{error}</p>}
       {isChannel && (

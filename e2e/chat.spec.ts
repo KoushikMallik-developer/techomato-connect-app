@@ -93,3 +93,41 @@ test("360 px window", async ({ browser }) => {
   expect(overflow).toBeLessThanOrEqual(0);
   await context.close();
 });
+
+test("desktop: the message list scrolls and the composer stays on screen", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  const page = await context.newPage();
+  await signIn(page, "cara");
+  await page.getByRole("navigation").getByRole("button", { name: /general/ }).click();
+  for (let n = 0; n < 40; n++) {
+    await page.getByLabel("Message #general").fill(`fill-${n}`);
+    await page.keyboard.press("Enter");
+  }
+  await expect(page.getByRole("log").getByText("fill-39")).toBeVisible();
+  const box = await page.getByLabel("Message #general").boundingBox();
+  expect(box && box.y >= 0 && box.y + box.height <= 720).toBe(true);
+  const log = await page.getByRole("log").evaluate((el) => ({ scroll: el.scrollHeight, client: el.clientHeight }));
+  expect(log.scroll).toBeGreaterThan(log.client);
+  await context.close();
+});
+
+test("360 px: a conversation left with Back gets unread badges; details open and close", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 360, height: 740 } });
+  const page = await context.newPage();
+  await signIn(page, "ben");
+  const general = page.getByRole("navigation").getByRole("button", { name: /general/ });
+  await general.click();
+  await page.getByRole("button", { name: "Details" }).click();
+  await expect(page.getByRole("complementary", { name: "Details" })).toBeVisible();
+  await page.getByRole("button", { name: "Back" }).click();
+  await expect(page.getByLabel("Message #general")).toBeVisible();
+  await page.getByRole("button", { name: "Back" }).click();
+  await expect(page.getByRole("navigation", { name: "Conversations" })).toBeVisible();
+  const ana = await user(browser, "ana");
+  await ana.page.getByRole("navigation").getByRole("button", { name: /general/ }).click();
+  await ana.page.getByLabel("Message #general").fill("while ben looks at the list");
+  await ana.page.keyboard.press("Enter");
+  await expect(general.locator(".badge")).toBeVisible({ timeout: 5000 });
+  await ana.context.close();
+  await context.close();
+});

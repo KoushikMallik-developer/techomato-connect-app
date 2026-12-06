@@ -12,14 +12,29 @@ import Sidebar from "../components/Sidebar";
 import { connectLive } from "../live";
 import { conversationLabel, initialState, reduce, type Conversation, type Me, type Message } from "../state";
 
+const NARROW = "(max-width: 700px)"; // keep in step with theme.css
+
 export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut: () => void }) {
   const [state, dispatch] = useReducer(reduce, user, initialState);
   const [dialog, setDialog] = useState<"browse" | "channel" | "dm" | "switch" | null>(null);
-  const [showDetails, setShowDetails] = useState(true);
+  const [narrow, setNarrow] = useState(() => window.matchMedia?.(NARROW).matches ?? false);
+  const [showDetails, setShowDetails] = useState(!narrow);
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<Message | null>(null);
   const [chatOpen, setChatOpen] = useState(false); // narrow screens show the list or the chat
+
+  useEffect(() => {
+    const mq = window.matchMedia?.(NARROW);
+    const onChange = () => setNarrow(mq!.matches);
+    mq?.addEventListener("change", onChange);
+    return () => mq?.removeEventListener("change", onChange);
+  }, []);
+  // On a narrow screen showing the list, nothing is open: otherwise the hidden chat marks new messages read.
+  const chatVisible = !narrow || chatOpen;
+  useEffect(() => {
+    if (!chatVisible && state.currentId !== null) dispatch({ type: "select", id: null });
+  }, [chatVisible, state.currentId]);
 
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -77,11 +92,11 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
     setChatOpen(true);
     setDialog(null);
   };
-  const current = state.currentId === null ? undefined : state.conversations.get(state.currentId);
+  const current = state.currentId === null || !chatVisible ? undefined : state.conversations.get(state.currentId);
   useEffect(() => setEditing(null), [current?.id]); // an edit belongs to one conversation
 
   return (
-    <div className={`workspace${chatOpen ? " show-chat" : ""}`}>
+    <div className={`workspace${chatOpen ? " show-chat" : ""}${narrow && showDetails ? " show-details" : ""}`}>
       <Sidebar
         state={state}
         onSelect={(id) => {
@@ -124,6 +139,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
           conv={current}
           onUpdated={(conversation) => dispatch({ type: "conversation", conversation })}
           onGone={(id) => dispatch({ type: "conversation/removed", id })}
+          onBack={narrow ? () => setShowDetails(false) : undefined}
         />
       )}
       {dialog === "browse" && (
