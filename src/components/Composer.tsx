@@ -4,12 +4,13 @@ import { sendTyping } from "../live";
 import { mentionText } from "../markdown";
 import { namesFor } from "../notify";
 import { conversationLabel, type Action, type Conversation, type Message, type State } from "../state";
+import { formatSize, uploadFile, type FileInfo } from "../upload";
 
 // Used by the composer and by Retry; a retry passes the same clientId so the server de-duplicates.
 export async function sendMessage(dispatch: Dispatch<Action>, conv: Conversation, message: Message) {
   dispatch({ type: "messageSending", conversationId: conv.id, message });
   try {
-    const sent = await api<Message>("POST", `/conversations/${conv.id}/messages`, { body: message.body, clientId: message.clientId });
+    const sent = await api<Message>("POST", `/conversations/${conv.id}/messages`, { body: message.body, clientId: message.clientId, fileIds: message.fileIds });
     dispatch({ type: "messageSent", conversationId: conv.id, message: sent });
   } catch {
     dispatch({ type: "messageFailed", conversationId: conv.id, clientId: message.clientId! });
@@ -17,6 +18,8 @@ export async function sendMessage(dispatch: Dispatch<Action>, conv: Conversation
 }
 
 type Option = { label: string; token: string; note?: string };
+type Upload = { key: string; name: string; size: number; progress: number; file?: FileInfo; error?: string; ctl: AbortController };
+const MAX_FILES = 10;
 const TOKEN = /<@\d{1,15}>|<!(?:here|channel)>|<!group:\d{1,15}>/g;
 
 export default function Composer({ state, conv, dispatch, editing, onEdit, parentId }: {
@@ -33,6 +36,9 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
   const [picks, setPicks] = useState(() => new Map<string, string>()); // "@Asha Rao" -> "<@2>"
   const [query, setQuery] = useState<string | null>(null);
   const [sel, setSel] = useState(0);
+  const [uploads, setUploads] = useState<Upload[]>([]);
+  const picker = useRef<HTMLInputElement>(null);
+  const canAttach = !!state.me.features?.files && !editing;
   const box = useRef<HTMLTextAreaElement>(null);
   const caret = useRef<number | null>(null); // where to put the cursor once the new text is on screen
   useLayoutEffect(() => {
@@ -74,12 +80,34 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
     setQuery(null);
   }
 
+  function addFiles(files: File[]) {
+    if (!canAttach || !files.length) return;
+    const room = MAX_FILES - uploads.length;
+    if (files.length > room) setError(`At most ${MAX_FILES} files per message`);
+    for (const f of files.slice(0, Math.max(room, 0))) {
+      const key = crypto.randomUUID();
+      const ctl = new AbortController();
+      const set = (patch: Partial<Upload>) => setUploads((l) => l.map((u) => (u.key === key ? { ...u, ...patch } : u)));
+      setUploads((l) => [...l, { key, name: f.name, size: f.size, progress: 0, ctl }]);
+      uploadFile(conv.id, f, (progress) => set({ progress }), ctl.signal).then(
+        (file) => set({ file, progress: 1 }),
+        (e) => set({ error: e instanceof Error ? e.message : "Upload failed" }),
+      );
+    }
+  }
+  const removeUpload = (u: Upload) => {
+    u.ctl.abort();
+    setUploads((l) => l.filter((x) => x.key !== u.key));
+  };
+
   /** Names chosen from the list become tokens; longest first so "@Asha Rao" wins over "@Asha". */
   const toTokens = (s: string) => [...picks].sort((a, b) => b[0].length - a[0].length).reduce((t, [l, tok]) => t.split(l).join(tok), s);
 
   async function submit() {
     const body = toTokens(text.trim());
-    if (!body) return;
+    if (uploads.some((u) => !u.file && !u.error)) return setError("Wait for the uploads to finish");
+    const fileIds = uploads.flatMap((u) => (u.file ? [u.file.id] : []));
+    if (!body && !fileIds.length) return;
     if (body.length > 10000) return setError("Message is too long (10,000 characters at most)");
     setError("");
     if (editing) {
@@ -96,9 +124,10 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
     if (parentId) {
       // Replies are not shown before the server confirms them; on failure the text stays for another try.
       try {
-        const message = await api<Message>("POST", `/conversations/${conv.id}/messages`, { body, clientId: crypto.randomUUID(), parentId, alsoInChannel });
+        const message = await api<Message>("POST", `/conversations/${conv.id}/messages`, { body, clientId: crypto.randomUUID(), parentId, alsoInChannel, fileIds });
         dispatch({ type: "message/new", message });
         setText("");
+        setUploads([]);
         setAlsoInChannel(false);
       } catch (e) {
         setError(e instanceof Error ? e.message : "Could not send the reply");
@@ -106,9 +135,11 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
       return;
     }
     setText("");
+    setUploads([]);
     void sendMessage(dispatch, conv, {
       id: 0, conversationId: conv.id, userId: state.me.id, body, createdAt: new Date().toISOString(),
       editedAt: null, deletedAt: null, clientId: crypto.randomUUID(), pending: "sending",
+      fileIds, files: uploads.flatMap((u) => (u.file ? [u.file] : [])),
     });
   }
 
@@ -148,7 +179,13 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
   if (conv.archivedAt) return <p className="composer muted">This channel is archived.</p>;
 
   return (
-    <div className="composer">
+    <div className="composer"
+      onDragOver={(e) => canAttach && e.dataTransfer.types.includes("Files") && e.preventDefault()}
+      onDrop={(e) => {
+        if (!canAttach || !e.dataTransfer.files.length) return;
+        e.preventDefault();
+        addFiles([...e.dataTransfer.files]);
+      }}>
       {editing && <p className="muted">Editing message — Enter to save, Esc to cancel</p>}
       {error && <p role="alert" className="error">{error}</p>}
       {options.length > 0 && (
@@ -160,7 +197,23 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
           ))}
         </ul>
       )}
-      <textarea ref={box} aria-label={`Message ${label}`} rows={2} value={text}
+      {uploads.length > 0 && (
+        <ul className="uploads" aria-label="Attachments">
+          {uploads.map((u) => (
+            <li key={u.key} className={u.error ? "error" : undefined}>
+              <span className="name">{u.name}</span> <span className="muted">{formatSize(u.size)}</span>{" "}
+              {u.error ? u.error : u.file ? "ready" : <progress max={1} value={u.progress} aria-label={`Uploading ${u.name}`} />}
+              <button type="button" className="secondary" aria-label={`Remove ${u.name}`} onClick={() => removeUpload(u)}>{u.file || u.error ? "Remove" : "Cancel"}</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <textarea ref={box} onPaste={(e) => {
+        if (canAttach && e.clipboardData.files.length) {
+          e.preventDefault();
+          addFiles([...e.clipboardData.files]);
+        }
+      }} aria-label={`Message ${label}`} rows={2} value={text}
         aria-autocomplete="list" aria-controls={options.length ? listId : undefined} aria-activedescendant={options.length ? `${listId}${at}` : undefined}
         onChange={(e) => {
           setText(e.target.value);
@@ -169,6 +222,15 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
           setSel(0);
           if (e.target.value && !editing && !parentId) sendTyping(conv.id);
         }} onKeyDown={onKeyDown} />
+      {canAttach && (
+        <>
+          <button type="button" className="secondary" onClick={() => picker.current?.click()}>Attach files</button>
+          <input ref={picker} type="file" multiple hidden aria-label="Choose files to attach" onChange={(e) => {
+            addFiles([...(e.target.files ?? [])]);
+            e.target.value = "";
+          }} />
+        </>
+      )}
       {parentId && conv.kind === "channel" && !editing && (
         <label className="check">
           <input type="checkbox" checked={alsoInChannel} onChange={(e) => setAlsoInChannel(e.target.checked)} /> Also send to #{conv.name}

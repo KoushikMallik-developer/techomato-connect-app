@@ -5,6 +5,7 @@ import { namesFor } from "../notify";
 import type { Action, Conversation, Message, State } from "../state";
 import { sendMessage } from "./Composer";
 import EmojiPicker from "./EmojiPicker";
+import Attachments from "./Attachments";
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 const ago = (iso: string) => {
@@ -63,7 +64,10 @@ export default function MessageItem({ state, m, conv, dispatch, grouped = false,
       {m.deletedAt ? (
         <p className="muted"><em>This message was deleted</em></p>
       ) : (
-        <div className="body">{renderMarkdown(m.body, namesFor(state))}{m.editedAt && <span className="muted"> (edited)</span>}</div>
+        <>
+          {m.body && <div className="body">{renderMarkdown(m.body, namesFor(state))}{m.editedAt && <span className="muted"> (edited)</span>}</div>}
+          <Attachments files={m.files ?? []} />
+        </>
       )}
       {m.pending === "failed" && conv && (
         <p className="error">Not sent — <button onClick={() => void sendMessage(dispatch, conv, m)}>Retry</button></p>

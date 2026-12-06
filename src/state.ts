@@ -1,6 +1,7 @@
 import type { User } from "./api";
+import type { FileInfo } from "./upload";
 
-export type Me = User & { isAdmin?: boolean };
+export type Me = User & { isAdmin?: boolean; features?: { files: boolean; huddles: boolean } };
 export type Conversation = {
   id: number;
   kind: "channel" | "dm";
@@ -35,6 +36,8 @@ export type Message = {
   replyUserIds?: number[];
   alsoInChannel?: boolean;
   reactions?: Reaction[];
+  files?: FileInfo[];
+  fileIds?: number[]; // local only: uploads to attach when (re)sending
   pending?: "sending" | "failed"; // local only: id is 0 until the server copy arrives
 };
 export type Presence = "online" | "away" | "offline";

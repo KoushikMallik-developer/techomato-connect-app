@@ -3,6 +3,7 @@ import { api } from "../api";
 import { renderMarkdown } from "../markdown";
 import { namesFor } from "../notify";
 import { conversationLabel, type Conversation, type Message, type State } from "../state";
+import { fileUrl, formatSize, type FileInfo } from "../upload";
 
 export default function DetailsPanel({ state, conv, onUpdated, onGone, onBack }: { state: State; conv: Conversation; onUpdated: (c: Conversation) => void; onGone: (id: number) => void; onBack?: () => void }) {
   const [topic, setTopic] = useState(conv.topic);
@@ -25,6 +26,10 @@ export default function DetailsPanel({ state, conv, onUpdated, onGone, onBack }:
   useEffect(() => {
     api<Message[]>("GET", `/conversations/${conv.id}/pins`).then(setPins, () => {});
   }, [conv.id, state.pinsVersion]);
+  const [files, setFiles] = useState<(FileInfo & { uploaderId: number })[]>([]);
+  useEffect(() => {
+    if (state.me.features?.files) api<(FileInfo & { uploaderId: number })[]>("GET", `/conversations/${conv.id}/files`).then(setFiles, () => {});
+  }, [conv.id, conv.lastMessageId, state.me.features?.files]);
   const notify = conv.notify ?? (conv.kind === "dm" ? "all" : "mentions");
   const setPrefs = (prefs: { notify?: string; muted?: boolean }) =>
     run(async () => onUpdated(await api<Conversation>("PATCH", `/conversations/${conv.id}/prefs`, prefs)), "Could not save the setting");
@@ -65,6 +70,19 @@ export default function DetailsPanel({ state, conv, onUpdated, onGone, onBack }:
           </li>
         ))}
       </ul>
+      {state.me.features?.files && (
+        <>
+          <h3>Files ({files.length})</h3>
+          <ul className="plain">
+            {files.map((f) => (
+              <li key={f.id}>
+                <a href={fileUrl(f.id)} target="_blank" rel="noopener noreferrer">{f.name}</a>{" "}
+                <span className="muted">{formatSize(f.size)} · {state.users.get(f.uploaderId)?.displayName ?? "Unknown"}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       <h3>Members ({conv.memberIds.length})</h3>
       <ul className="plain">
         {conv.memberIds.map((id) => <li key={id}>{state.users.get(id)?.displayName ?? "Unknown"}</li>)}
