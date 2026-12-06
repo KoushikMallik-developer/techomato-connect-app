@@ -55,6 +55,8 @@ export type State = {
   groups: Map<number, Group>;
   threadsUnread: boolean; // a reply arrived in a thread I started or replied to
   pinsVersion: number; // bumped by pin events so an open pin list refetches
+  huddles: Map<number, number[]>; // conversation id -> people in its huddle
+  ring: { conversationId: number; fromUserId: number } | null; // an incoming call
 };
 
 export type Action =
@@ -82,7 +84,11 @@ export type Action =
   | { type: "prefs"; conversationId: number; notify: Conversation["notify"]; muted: boolean }
   | { type: "mention"; conversationId: number }
   | { type: "threadsSeen" }
-  | { type: "pins" };
+  | { type: "pins" }
+  | { type: "huddles"; list: { conversationId: number; userIds: number[] }[] }
+  | { type: "huddle"; conversationId: number; userIds: number[] }
+  | { type: "ring"; conversationId: number; fromUserId: number }
+  | { type: "ring/clear" };
 
 export const initialState = (me: Me): State => ({
   me,
@@ -97,6 +103,8 @@ export const initialState = (me: Me): State => ({
   groups: new Map(),
   threadsUnread: false,
   pinsVersion: 0,
+  huddles: new Map(),
+  ring: null,
 });
 
 /** Applies f to every shown copy of message `id`: channel lists, thread parents and replies. */
@@ -257,6 +265,20 @@ export function reduce(s: State, a: Action): State {
       return { ...s, threadsUnread: false };
     case "pins":
       return { ...s, pinsVersion: s.pinsVersion + 1 };
+    case "huddles":
+      return { ...s, huddles: new Map(a.list.map((h) => [h.conversationId, h.userIds])) };
+    case "huddle": {
+      const huddles = new Map(s.huddles);
+      if (a.userIds.length) huddles.set(a.conversationId, a.userIds);
+      else huddles.delete(a.conversationId);
+      // the call I was being rung for ended, or I answered it elsewhere
+      const ringOver = s.ring?.conversationId === a.conversationId && (!a.userIds.length || a.userIds.includes(s.me.id));
+      return { ...s, huddles, ring: ringOver ? null : s.ring };
+    }
+    case "ring":
+      return { ...s, ring: { conversationId: a.conversationId, fromUserId: a.fromUserId } };
+    case "ring/clear":
+      return { ...s, ring: null };
   }
 }
 

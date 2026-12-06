@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { api, type User } from "../api";
 import ChannelBrowser from "../components/ChannelBrowser";
 import DetailsPanel from "../components/DetailsPanel";
@@ -12,6 +12,10 @@ import Sidebar from "../components/Sidebar";
 import GroupsDialog from "../components/GroupsDialog";
 import ListView, { type ListKind } from "../components/ListView";
 import ThreadPanel from "../components/ThreadPanel";
+import type { ActiveHuddle } from "../components/Huddle";
+import IncomingCall from "../components/IncomingCall";
+
+const Huddle = lazy(() => import("../components/Huddle")); // LiveKit is large: load it with the first call
 import { connectLive } from "../live";
 import { shouldNotify, showNotification } from "../notify";
 import { conversationLabel, initialState, reduce, type Conversation, type Group, type Me, type Message } from "../state";
@@ -23,6 +27,8 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   const [dialog, setDialog] = useState<"browse" | "channel" | "dm" | "switch" | "groups" | null>(null);
   const [view, setView] = useState<ListKind | null>(null); // a cross-conversation list instead of a conversation
   const [thread, setThread] = useState<{ convId: number; parentId: number } | null>(null);
+  const [huddle, setHuddle] = useState<ActiveHuddle | null>(null);
+  const [huddleOpen, setHuddleOpen] = useState(false);
   const [narrow, setNarrow] = useState(() => window.matchMedia?.(NARROW).matches ?? false);
   const [showDetails, setShowDetails] = useState(!narrow);
   const [loadError, setLoadError] = useState("");
@@ -126,11 +132,35 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   }
   const current = state.currentId === null || !chatVisible || view ? undefined : state.conversations.get(state.currentId);
   const openThread = current && thread?.convId === current.id ? thread.parentId : null;
-  const side = openThread ? "thread" : current && showDetails ? "details" : null;
+  const side = huddle && huddleOpen ? "huddle" : openThread ? "thread" : current && showDetails ? "details" : null;
+
+  const label = (id: number) => {
+    const c = state.conversations.get(id);
+    return c ? (c.kind === "channel" ? `#${c.name}` : conversationLabel(c, state)) : "";
+  };
+  async function startHuddle(convId: number, video: boolean) {
+    setError("");
+    try {
+      if (huddle && huddle.conversationId !== convId) await leaveHuddle();
+      const { url, token } = await api<{ url: string; token: string }>("POST", `/conversations/${convId}/huddle/join`);
+      setHuddle({ conversationId: convId, url, token, video });
+      setHuddleOpen(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not join the huddle");
+    }
+  }
+  async function leaveHuddle() {
+    const h = huddle;
+    setHuddle(null);
+    setHuddleOpen(false);
+    if (h) await api("POST", `/conversations/${h.conversationId}/huddle/leave`).catch(() => {});
+  }
+  const huddleHere = current ? state.huddles.get(current.id) ?? [] : [];
+  const inThisHuddle = !!current && huddle?.conversationId === current.id;
   useEffect(() => setEditing(null), [current?.id]); // an edit belongs to one conversation
 
   return (
-    <div className={`workspace${chatOpen ? " show-chat" : ""}${narrow && side ? " show-details" : ""}`}>
+    <div className={`workspace${chatOpen || (narrow && side === "huddle") ? " show-chat" : ""}${narrow && side ? " show-details" : ""}`}>
       <Sidebar
         state={state}
         view={view}
@@ -161,6 +191,16 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
               <h1>{current.kind === "channel" ? `#${current.name}` : conversationLabel(current, state)}</h1>
               {current.topic && <span className="muted">{current.topic}</span>}
               <span className="muted">{current.memberIds.length} members</span>
+              {state.me.features?.huddles && !current.archivedAt && (inThisHuddle ? (
+                <button className="secondary" onClick={() => setHuddleOpen(true)}>Show huddle</button>
+              ) : (
+                <>
+                  <button className="secondary" onClick={() => void startHuddle(current.id, false)}>
+                    {huddleHere.length ? `Join huddle (${huddleHere.length})` : "Start huddle"}
+                  </button>
+                  {!huddleHere.length && <button className="secondary" onClick={() => void startHuddle(current.id, true)}>Video call</button>}
+                </>
+              ))}
               <button className="secondary" aria-expanded={showDetails} onClick={() => setShowDetails((v) => !v)}>Details</button>
             </header>
             <MessageList key={current.id} state={state} conv={current} dispatch={dispatch} onEdit={setEditing} onReply={(m) => setThread({ convId: current.id, parentId: m.id })} />
@@ -171,6 +211,26 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
           !loadError && <p className="muted">Select a conversation.</p>
         )}
       </main>
+      {huddle && (
+        <Suspense fallback={<p className="huddle-dock" role="status">Connecting to the huddle…</p>}>
+          <Huddle key={huddle.token} active={huddle} title={label(huddle.conversationId)} expanded={side === "huddle"}
+            onExpand={() => setHuddleOpen(true)} onMinimize={() => setHuddleOpen(false)} onLeave={() => void leaveHuddle()} />
+        </Suspense>
+      )}
+      {state.ring && huddle?.conversationId !== state.ring.conversationId && (
+        <IncomingCall state={state}
+          onJoin={() => {
+            const id = state.ring!.conversationId;
+            dispatch({ type: "ring/clear" });
+            openConversation(id);
+            void startHuddle(id, false);
+          }}
+          onDecline={() => {
+            void api("POST", `/conversations/${state.ring!.conversationId}/huddle/decline`).catch(() => {});
+            dispatch({ type: "ring/clear" });
+          }}
+          onTimeout={() => dispatch({ type: "ring/clear" })} />
+      )}
       {side === "thread" && current && (
         <ThreadPanel key={openThread} state={state} conv={current} parentId={openThread!} dispatch={dispatch} onClose={() => setThread(null)} />
       )}

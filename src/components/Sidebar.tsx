@@ -32,6 +32,9 @@ export default function Sidebar({ state, view, onView, onGroups, onSelect, onBro
         >
           {presence ? <span className={`dot ${presence}`} role="img" aria-label={presence} /> : <span aria-hidden="true">{c.isPrivate ? "🔒" : "#"}</span>}
           <span className="name">{label(c)}</span>
+          {(state.huddles.get(c.id)?.length ?? 0) > 0 && (
+            <span className="huddle-mark" role="img" aria-label={`huddle with ${state.huddles.get(c.id)!.length}`}>🎧 {state.huddles.get(c.id)!.length}</span>
+          )}
           {(c.mentions ?? 0) > 0 && <span className="badge mention-badge" aria-label={`${c.mentions} mentions`}>@{c.mentions}</span>}
           {c.unread > 0 && !c.muted && <span className="badge" aria-label={`${c.unread} unread`}>{c.unread}</span>}
         </button>

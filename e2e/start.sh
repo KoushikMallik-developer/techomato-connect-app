@@ -26,6 +26,7 @@ trap cleanup EXIT INT TERM
   ALLOWED_DOMAIN=techomato.com ADMIN_EMAILS=ana@techomato.com TRUST_PROXY=0 \
   S3_ENDPOINT=http://localhost:53900 S3_BUCKET=connect-test S3_REGION=garage \
   S3_ACCESS_KEY=GK0123456789abcdef01234567 S3_SECRET_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+  LIVEKIT_URL=ws://localhost:7880 LIVEKIT_API_KEY=devkey LIVEKIT_API_SECRET=secret \
   NODE_EXTRA_CA_CERTS="$API/test/certs/localhost.pem" \
   exec node dist/server.js) >"$APP/e2e/api.log" 2>&1 &
 PIDS+=($!)

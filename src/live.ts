@@ -68,6 +68,9 @@ export function connectLive(
     if (closed) return;
     dispatch({ type: "loaded", conversations });
     if (groups) dispatch({ type: "groups", groups });
+    const huddles = await api<{ conversationId: number; userIds: number[] }[]>("GET", "/huddles").catch(() => null);
+    if (closed) return;
+    if (huddles) dispatch({ type: "huddles", list: huddles });
     if (me === run) synced = true;
   }
 
@@ -98,6 +101,10 @@ export function connectLive(
         return dispatch({ type: "mention", conversationId: e.message.conversationId });
       case "prefs":
         return dispatch({ type: "prefs", conversationId: e.conversationId, notify: e.notify, muted: e.muted });
+      case "huddle.updated":
+        return dispatch({ type: "huddle", conversationId: e.conversationId, userIds: e.userIds });
+      case "huddle.ring":
+        return dispatch({ type: "ring", conversationId: e.conversationId, fromUserId: e.fromUserId });
       case "conversation.created":
       case "conversation.updated":
         return dispatch({ type: "conversation", conversation: e.conversation });
