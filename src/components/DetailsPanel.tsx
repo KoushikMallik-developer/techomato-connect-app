@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
-import { conversationLabel, type Conversation, type State } from "../state";
+import { renderMarkdown } from "../markdown";
+import { namesFor } from "../notify";
+import { conversationLabel, type Conversation, type Message, type State } from "../state";
 
 export default function DetailsPanel({ state, conv, onUpdated, onGone, onBack }: { state: State; conv: Conversation; onUpdated: (c: Conversation) => void; onGone: (id: number) => void; onBack?: () => void }) {
   const [topic, setTopic] = useState(conv.topic);
@@ -19,6 +21,13 @@ export default function DetailsPanel({ state, conv, onUpdated, onGone, onBack }:
     }
   }
   const base = `/channels/${conv.id}`;
+  const [pins, setPins] = useState<Message[]>([]);
+  useEffect(() => {
+    api<Message[]>("GET", `/conversations/${conv.id}/pins`).then(setPins, () => {});
+  }, [conv.id, state.pinsVersion]);
+  const notify = conv.notify ?? (conv.kind === "dm" ? "all" : "mentions");
+  const setPrefs = (prefs: { notify?: string; muted?: boolean }) =>
+    run(async () => onUpdated(await api<Conversation>("PATCH", `/conversations/${conv.id}/prefs`, prefs)), "Could not save the setting");
 
   return (
     <aside className="details" aria-label="Details">
@@ -34,6 +43,28 @@ export default function DetailsPanel({ state, conv, onUpdated, onGone, onBack }:
           <button type="submit" disabled={topic === conv.topic}>Save topic</button>
         </form>
       )}
+      <fieldset>
+        <legend>Notifications</legend>
+        <label>
+          Notify me about
+          <select value={notify} onChange={(e) => void setPrefs({ notify: e.target.value })}>
+            <option value="all">All new messages</option>
+            <option value="mentions">Mentions only</option>
+            <option value="nothing">Nothing</option>
+          </select>
+        </label>
+        <label className="check"><input type="checkbox" checked={!!conv.muted} onChange={(e) => void setPrefs({ muted: e.target.checked })} /> Mute this conversation</label>
+      </fieldset>
+      <h3>Pinned ({pins.length})</h3>
+      <ul className="plain pins">
+        {pins.map((m) => (
+          <li key={m.id}>
+            <div className="muted">{state.users.get(m.userId)?.displayName ?? "Unknown"}</div>
+            <div className="body">{renderMarkdown(m.body, namesFor(state))}</div>
+            <button className="secondary" onClick={() => run(async () => { await api("DELETE", `/conversations/${conv.id}/pins/${m.id}`); setPins((p) => p.filter((x) => x.id !== m.id)); }, "Could not unpin")}>Unpin</button>
+          </li>
+        ))}
+      </ul>
       <h3>Members ({conv.memberIds.length})</h3>
       <ul className="plain">
         {conv.memberIds.map((id) => <li key={id}>{state.users.get(id)?.displayName ?? "Unknown"}</li>)}

@@ -50,7 +50,7 @@ it("new DM allows 8 others (9 people) and disables the rest", async () => {
   const calls = installFakeApi({ "GET /me": { json: user }, "GET /users": { json: [user, ...people] }, "GET /conversations": { json: [general] }, "POST /dms": { json: conv(8, { kind: "dm", name: null, memberIds: [1, 2] }) } });
   render(<App />);
   await userEvent.click(await screen.findByRole("button", { name: "New message" }));
-  const boxes = screen.getAllByRole("checkbox");
+  const boxes = within(screen.getByRole("dialog")).getAllByRole("checkbox");
   for (const b of boxes.slice(0, 8)) await userEvent.click(b);
   expect(boxes.slice(0, 8).every((b) => (b as HTMLInputElement).checked)).toBe(true);
   expect(boxes[8]).toBeDisabled();

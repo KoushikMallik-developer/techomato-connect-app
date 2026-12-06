@@ -91,6 +91,7 @@ it("opens wss /ws, pages catch-up from the highest confirmed id and refetches co
     "https://api.example.com/conversations/5/messages?after=10&limit=100",
     "https://api.example.com/conversations/5/messages?after=110&limit=100",
     "https://api.example.com/conversations",
+    "https://api.example.com/groups",
   ]);
   expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "loaded", conversations: [conv(5)] }));
   vi.unstubAllEnvs();

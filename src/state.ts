@@ -13,7 +13,13 @@ export type Conversation = {
   unread: number;
   lastReadId: number | null;
   lastMessageId: number | null;
+  mentions?: number; // unread mentions of me
+  notify?: "all" | "mentions" | "nothing";
+  muted?: boolean;
 };
+export type Reaction = { emoji: string; count: number; userIds: number[] };
+export type Group = { id: number; handle: string; name: string; createdBy: number | null; memberIds: number[] };
+export type Thread = { parent: Message; replies: Message[] };
 export type Message = {
   id: number;
   conversationId: number;
@@ -23,6 +29,12 @@ export type Message = {
   editedAt: string | null;
   deletedAt: string | null;
   clientId: string | null;
+  parentId?: number | null;
+  replyCount?: number;
+  lastReplyAt?: string | null;
+  replyUserIds?: number[];
+  alsoInChannel?: boolean;
+  reactions?: Reaction[];
   pending?: "sending" | "failed"; // local only: id is 0 until the server copy arrives
 };
 export type Presence = "online" | "away" | "offline";
@@ -36,6 +48,10 @@ export type State = {
   presence: Map<number, Presence>;
   typing: Map<number, Map<number, number>>; // convId -> userId -> expiry (ms)
   currentId: number | null;
+  threads: Map<number, Thread>; // open or recently opened threads, by parent id
+  groups: Map<number, Group>;
+  threadsUnread: boolean; // a reply arrived in a thread I started or replied to
+  pinsVersion: number; // bumped by pin events so an open pin list refetches
 };
 
 export type Action =
@@ -53,7 +69,17 @@ export type Action =
   | { type: "message/new"; message: Message } // live event: also bumps unread/lastMessageId
   | { type: "member"; conversationId: number; userId: number; joined: boolean }
   | { type: "typing"; conversationId: number; userId: number; until: number }
-  | { type: "read"; conversationId: number; lastReadId: number };
+  | { type: "read"; conversationId: number; lastReadId: number }
+  | { type: "thread"; parent: Message; replies: Message[] } // merge
+  | { type: "message/patch"; message: Message } // a newer copy of a message, wherever it is shown
+  | { type: "reaction"; messageId: number; emoji: string; userId: number; added: boolean }
+  | { type: "groups"; groups: Group[] }
+  | { type: "group"; group: Group }
+  | { type: "group/removed"; id: number }
+  | { type: "prefs"; conversationId: number; notify: Conversation["notify"]; muted: boolean }
+  | { type: "mention"; conversationId: number }
+  | { type: "threadsSeen" }
+  | { type: "pins" };
 
 export const initialState = (me: Me): State => ({
   me,
@@ -64,7 +90,39 @@ export const initialState = (me: Me): State => ({
   presence: new Map(),
   typing: new Map(),
   currentId: null,
+  threads: new Map(),
+  groups: new Map(),
+  threadsUnread: false,
+  pinsVersion: 0,
 });
+
+/** Applies f to every shown copy of message `id`: channel lists, thread parents and replies. */
+function patchMessage(s: State, id: number, f: (m: Message) => Message): State {
+  const fix = (l: Message[]) => (l.some((m) => m.id === id && !m.pending) ? l.map((m) => (m.id === id && !m.pending ? f(m) : m)) : l);
+  const messages = new Map([...s.messages].map(([k, l]) => [k, fix(l)]));
+  const threads = new Map([...s.threads].map(([k, t]) => [k, { parent: t.parent.id === id ? f(t.parent) : t.parent, replies: fix(t.replies) }]));
+  return { ...s, messages, threads };
+}
+
+export function toggleReaction(m: Message, emoji: string, userId: number, added: boolean): Message {
+  const list = (m.reactions ?? []).map((r) => ({ ...r, userIds: [...r.userIds] }));
+  let r = list.find((x) => x.emoji === emoji);
+  if (added) {
+    if (!r) list.push((r = { emoji, count: 0, userIds: [] }));
+    if (!r.userIds.includes(userId)) r.userIds.push(userId);
+  } else if (r) r.userIds = r.userIds.filter((id) => id !== userId);
+  return { ...m, reactions: list.map((x) => ({ ...x, count: x.userIds.length })).filter((x) => x.count > 0) };
+}
+
+/** Did I start or reply in this thread (so I follow it)? */
+export function followsThread(s: State, parent: Message): boolean {
+  return parent.userId === s.me.id || (parent.replyUserIds ?? []).includes(s.me.id);
+}
+
+const findMessage = (s: State, id: number): Message | undefined => {
+  for (const l of s.messages.values()) for (const m of l) if (m.id === id && !m.pending) return m;
+  return s.threads.get(id)?.parent;
+};
 
 // Confirmed messages by id ascending, then pending ones in the order added. A server copy replaces
 // the entry with the same id, else the pending entry with the same clientId, else is inserted.
@@ -132,6 +190,13 @@ export function reduce(s: State, a: Action): State {
     case "message/new": {
       const m = a.message;
       const next = { ...s };
+      if (m.parentId) {
+        const t = s.threads.get(m.parentId);
+        if (t) next.threads = new Map(s.threads).set(m.parentId, { ...t, replies: mergeMessages(t.replies, [m]) });
+        const parent = findMessage(s, m.parentId);
+        if (m.userId !== s.me.id && parent && followsThread(s, parent)) next.threadsUnread = true;
+        if (!m.alsoInChannel) return next; // a reply only in its thread does not touch the channel list or unread
+      }
       const list = s.messages.get(m.conversationId);
       if (list) next.messages = new Map(s.messages).set(m.conversationId, mergeMessages(list, [m]));
       else next.buffered = new Map(s.buffered).set(m.conversationId, mergeMessages(s.buffered.get(m.conversationId) ?? [], [m]));
@@ -156,8 +221,39 @@ export function reduce(s: State, a: Action): State {
     case "read": {
       const c = s.conversations.get(a.conversationId);
       if (!c) return s;
-      return { ...s, conversations: new Map(s.conversations).set(c.id, { ...c, lastReadId: a.lastReadId, unread: 0 }) };
+      return { ...s, conversations: new Map(s.conversations).set(c.id, { ...c, lastReadId: a.lastReadId, unread: 0, mentions: 0 }) };
     }
+    case "thread": {
+      const old = s.threads.get(a.parent.id);
+      return { ...s, threads: new Map(s.threads).set(a.parent.id, { parent: a.parent, replies: mergeMessages(old?.replies ?? [], a.replies) }) };
+    }
+    case "message/patch":
+      return patchMessage(s, a.message.id, (m) => ({ ...m, ...a.message }));
+    case "reaction":
+      return patchMessage(s, a.messageId, (m) => toggleReaction(m, a.emoji, a.userId, a.added));
+    case "groups":
+      return { ...s, groups: byId(a.groups) };
+    case "group":
+      return { ...s, groups: new Map(s.groups).set(a.group.id, a.group) };
+    case "group/removed": {
+      const groups = new Map(s.groups);
+      groups.delete(a.id);
+      return { ...s, groups };
+    }
+    case "prefs": {
+      const c = s.conversations.get(a.conversationId);
+      if (!c) return s;
+      return { ...s, conversations: new Map(s.conversations).set(c.id, { ...c, notify: a.notify, muted: a.muted }) };
+    }
+    case "mention": {
+      const c = s.conversations.get(a.conversationId);
+      if (!c || s.currentId === c.id) return s;
+      return { ...s, conversations: new Map(s.conversations).set(c.id, { ...c, mentions: (c.mentions ?? 0) + 1 }) };
+    }
+    case "threadsSeen":
+      return { ...s, threadsUnread: false };
+    case "pins":
+      return { ...s, pinsVersion: s.pinsVersion + 1 };
   }
 }
 

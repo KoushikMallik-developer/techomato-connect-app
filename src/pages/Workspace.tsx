@@ -9,14 +9,20 @@ import MessageList from "../components/MessageList";
 import QuickSwitcher from "../components/QuickSwitcher";
 import TypingIndicator from "../components/TypingIndicator";
 import Sidebar from "../components/Sidebar";
+import GroupsDialog from "../components/GroupsDialog";
+import ListView, { type ListKind } from "../components/ListView";
+import ThreadPanel from "../components/ThreadPanel";
 import { connectLive } from "../live";
-import { conversationLabel, initialState, reduce, type Conversation, type Me, type Message } from "../state";
+import { shouldNotify, showNotification } from "../notify";
+import { conversationLabel, initialState, reduce, type Conversation, type Group, type Me, type Message } from "../state";
 
 const NARROW = "(max-width: 700px)"; // keep in step with theme.css
 
 export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut: () => void }) {
   const [state, dispatch] = useReducer(reduce, user, initialState);
-  const [dialog, setDialog] = useState<"browse" | "channel" | "dm" | "switch" | null>(null);
+  const [dialog, setDialog] = useState<"browse" | "channel" | "dm" | "switch" | "groups" | null>(null);
+  const [view, setView] = useState<ListKind | null>(null); // a cross-conversation list instead of a conversation
+  const [thread, setThread] = useState<{ convId: number; parentId: number } | null>(null);
   const [narrow, setNarrow] = useState(() => window.matchMedia?.(NARROW).matches ?? false);
   const [showDetails, setShowDetails] = useState(!narrow);
   const [loadError, setLoadError] = useState("");
@@ -40,12 +46,21 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   stateRef.current = state;
   const signedOutRef = useRef(onSignedOut);
   signedOutRef.current = onSignedOut;
-  useEffect(() => connectLive(dispatch, () => stateRef.current, () => signedOutRef.current()), []);
+  const openAt = useRef<(convId: number, parentId?: number) => void>(() => {});
+  useEffect(() => connectLive(dispatch, () => stateRef.current, () => signedOutRef.current(), (m) => {
+    const s = stateRef.current;
+    const c = s.conversations.get(m.conversationId);
+    if (!c || !shouldNotify(s, m)) return;
+    showNotification(s, m, c.kind === "channel" ? `#${c.name}` : conversationLabel(c, s), () => openAt.current(c.id, m.parentId ?? undefined));
+  }), []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setDialog("switch");
+      } else if (e.key === "/" && !(e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable]"))) {
+        e.preventDefault();
+        showView("search");
       }
     };
     document.addEventListener("keydown", onKey);
@@ -54,8 +69,11 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
 
   const load = useCallback(() => {
     setLoadError("");
-    Promise.all([api<User[]>("GET", "/users"), api<Conversation[]>("GET", "/conversations")]).then(
-      ([users, conversations]) => dispatch({ type: "loaded", users, conversations }),
+    Promise.all([api<User[]>("GET", "/users"), api<Conversation[]>("GET", "/conversations"), api<Group[]>("GET", "/groups").catch(() => [])]).then(
+      ([users, conversations, groups]) => {
+        dispatch({ type: "loaded", users, conversations });
+        dispatch({ type: "groups", groups });
+      },
       (e) => setLoadError(e instanceof Error ? e.message : "Could not load your conversations"),
     );
   }, []);
@@ -85,24 +103,40 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
     }
   }
 
+  /** Opens a conversation (and optionally one of its threads) in the middle pane. */
+  const openConversation = (convId: number, parentId?: number) => {
+    dispatch({ type: "select", id: convId });
+    setView(null);
+    setChatOpen(true);
+    setThread(parentId ? { convId, parentId } : null);
+  };
+  openAt.current = openConversation;
   // Create/join: add it to the sidebar, open it and close the dialog.
   const open = (conversation: Conversation) => {
     dispatch({ type: "conversation", conversation });
-    dispatch({ type: "select", id: conversation.id });
-    setChatOpen(true);
+    openConversation(conversation.id);
     setDialog(null);
   };
-  const current = state.currentId === null || !chatVisible ? undefined : state.conversations.get(state.currentId);
+  // A list view replaces the conversation, so nothing counts as being read meanwhile.
+  function showView(v: ListKind) {
+    dispatch({ type: "select", id: null });
+    setView(v);
+    setThread(null);
+    setChatOpen(true);
+  }
+  const current = state.currentId === null || !chatVisible || view ? undefined : state.conversations.get(state.currentId);
+  const openThread = current && thread?.convId === current.id ? thread.parentId : null;
+  const side = openThread ? "thread" : current && showDetails ? "details" : null;
   useEffect(() => setEditing(null), [current?.id]); // an edit belongs to one conversation
 
   return (
-    <div className={`workspace${chatOpen ? " show-chat" : ""}${narrow && showDetails ? " show-details" : ""}`}>
+    <div className={`workspace${chatOpen ? " show-chat" : ""}${narrow && side ? " show-details" : ""}`}>
       <Sidebar
         state={state}
-        onSelect={(id) => {
-          dispatch({ type: "select", id });
-          setChatOpen(true);
-        }}
+        view={view}
+        onView={showView}
+        onGroups={() => setDialog("groups")}
+        onSelect={(id) => openConversation(id)}
         onBrowse={() => setDialog("browse")}
         onNewChannel={() => setDialog("channel")}
         onNewDM={() => setDialog("dm")}
@@ -115,7 +149,12 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
             {loadError} <button onClick={load}>Retry</button>
           </p>
         )}
-        {current ? (
+        {view ? (
+          <>
+            {narrow && <button className="secondary back" onClick={() => { setView(null); setChatOpen(false); }}>Back</button>}
+            <ListView state={state} kind={view} dispatch={dispatch} onOpen={openConversation} onJoined={open} />
+          </>
+        ) : current ? (
           <>
             <header className="convhead">
               <button className="secondary back" onClick={() => setChatOpen(false)}>Back</button>
@@ -124,7 +163,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
               <span className="muted">{current.memberIds.length} members</span>
               <button className="secondary" aria-expanded={showDetails} onClick={() => setShowDetails((v) => !v)}>Details</button>
             </header>
-            <MessageList key={current.id} state={state} conv={current} dispatch={dispatch} onEdit={setEditing} />
+            <MessageList key={current.id} state={state} conv={current} dispatch={dispatch} onEdit={setEditing} onReply={(m) => setThread({ convId: current.id, parentId: m.id })} />
             <TypingIndicator state={state} conversationId={current.id} />
             <Composer key={`c${current.id}`} state={state} conv={current} dispatch={dispatch} editing={editing?.conversationId === current.id ? editing : null} onEdit={setEditing} />
           </>
@@ -132,7 +171,10 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
           !loadError && <p className="muted">Select a conversation.</p>
         )}
       </main>
-      {current && showDetails && (
+      {side === "thread" && current && (
+        <ThreadPanel key={openThread} state={state} conv={current} parentId={openThread!} dispatch={dispatch} onClose={() => setThread(null)} />
+      )}
+      {side === "details" && current && (
         <DetailsPanel
           key={current.id}
           state={state}
@@ -145,6 +187,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
       {dialog === "browse" && (
         <ChannelBrowser joinedIds={new Set(state.conversations.keys())} onJoined={open} onClose={() => setDialog(null)} />
       )}
+      {dialog === "groups" && <GroupsDialog state={state} dispatch={dispatch} onClose={() => setDialog(null)} />}
       {dialog === "switch" && <QuickSwitcher state={state} onOpen={open} onClose={() => setDialog(null)} />}
       {dialog === "channel" && <NewChannel onCreated={open} onClose={() => setDialog(null)} />}
       {dialog === "dm" && <NewDM me={state.me} users={[...state.users.values()]} onCreated={open} onClose={() => setDialog(null)} />}
