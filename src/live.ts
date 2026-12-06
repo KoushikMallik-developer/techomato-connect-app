@@ -17,6 +17,12 @@ export function sendTyping(conversationId: number) {
 
 const wsUrl = () => new URL("/ws", import.meta.env.VITE_API_URL || location.origin).href.replace(/^http/, "ws");
 
+/** A 404 means I can no longer see it (left, removed): skip it rather than fail the whole catch-up. */
+const gone = (e: unknown): null => {
+  if (e instanceof ApiError && e.status === 404) return null;
+  throw e;
+};
+
 export function connectLive(
   dispatch: (a: Action) => void,
   getState: () => State,
@@ -47,8 +53,9 @@ export function connectLive(
       // Nothing confirmed held: take the latest page instead of the whole history.
       let after = top;
       for (;;) {
-        const page = await api<Message[]>("GET", `/conversations/${id}/messages?${top ? `after=${after}&` : ""}limit=${PAGE}`);
+        const page = await api<Message[]>("GET", `/conversations/${id}/messages?${top ? `after=${after}&` : ""}limit=${PAGE}`).catch(gone);
         if (closed) return;
+        if (!page) break; // I left it meanwhile: the conversation list below drops it
         dispatch({ type: "messages", conversationId: id, messages: page });
         after = page.reduce((n, m) => Math.max(n, m.id), after);
         mark.set(id, after);
@@ -59,11 +66,11 @@ export function connectLive(
     for (const [parentId, t] of [...getState().threads]) {
       const after = t.replies.reduce((n, m) => Math.max(n, m.id), 0);
       const [parent, replies] = await Promise.all([
-        api<Message>("GET", `/messages/${parentId}`),
-        api<Message[]>("GET", `/messages/${parentId}/replies${after ? `?after=${after}` : ""}`),
+        api<Message>("GET", `/messages/${parentId}`).catch(gone),
+        api<Message[]>("GET", `/messages/${parentId}/replies${after ? `?after=${after}` : ""}`).catch(gone),
       ]);
       if (closed) return;
-      dispatch({ type: "thread", parent, replies });
+      if (parent && replies) dispatch({ type: "thread", parent, replies });
     }
     const [conversations, groups] = await Promise.all([api<Conversation[]>("GET", "/conversations"), api<Group[]>("GET", "/groups").catch(() => null)]); // groups only name mentions: not worth a reconnect
     if (closed) return;
