@@ -46,7 +46,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   }, []);
   useEffect(load, [load]);
 
-  // A message from someone we do not know yet: refetch the people list. Each unknown id is asked about
+  // A message or presence from someone we do not know yet: refetch the people list. Each unknown id is asked about
   // once, so concurrent events coalesce into one request and a deleted user cannot cause a loop.
   const asked = useRef(new Set<number>());
   useEffect(() => {
@@ -54,10 +54,11 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
     const unknown = new Set<number>();
     for (const map of [state.messages, state.buffered])
       for (const list of map.values()) for (const m of list) if (!state.users.has(m.userId) && !asked.current.has(m.userId)) unknown.add(m.userId);
+    for (const id of state.presence.keys()) if (!state.users.has(id) && !asked.current.has(id)) unknown.add(id); // a first sign-in shows up as presence
     if (unknown.size === 0) return;
     unknown.forEach((id) => asked.current.add(id));
     api<User[]>("GET", "/users").then((users) => dispatch({ type: "users", users }), () => asked.current.clear());
-  }, [state.messages, state.buffered, state.users]);
+  }, [state.messages, state.buffered, state.presence, state.users]);
 
   async function signOut() {
     setError("");

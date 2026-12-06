@@ -18,9 +18,6 @@ async function user(browser: Browser, who: string) {
 test("chat, reconnect and unread across two browsers", async ({ browser }) => {
   const ana = await user(browser, "ana");
   const ben = await user(browser, "ben");
-  // Known limitation: people who sign in for the first time later appear in others' lists after a reload.
-  await ana.page.reload();
-  await expect(ana.page.getByRole("navigation", { name: "Conversations" })).toBeVisible();
   const general = (p: Page) => p.getByRole("navigation").getByRole("button", { name: /general/ }).click();
   await general(ana.page);
   await general(ben.page);
@@ -87,6 +84,11 @@ test("360 px window", async ({ browser }) => {
   await page.screenshot({ path: "e2e/screenshots/360-workspace.png" });
   await page.getByRole("navigation").getByRole("button", { name: /general/ }).click();
   await page.screenshot({ path: "e2e/screenshots/360-general.png" });
+  const box = await page.getByLabel("Message #general").boundingBox();
+  expect(box && box.y >= 0 && box.y + box.height <= 740 && box.x >= 0 && box.x + box.width <= 360).toBe(true);
+  await page.getByRole("button", { name: "Back" }).click();
+  await expect(page.getByRole("navigation", { name: "Conversations" })).toBeVisible();
+  await page.screenshot({ path: "e2e/screenshots/360-back.png" });
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(0);
   await context.close();
