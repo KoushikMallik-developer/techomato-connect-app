@@ -1,6 +1,6 @@
 # techomato-connect-app
 
-The web app for Techomato Connect, the internal chat. Staff sign in with their company mail address and password. It talks to `techomato-connect-api`. React, TypeScript, Vite.
+The web app for Techomato Connect, the internal chat. Staff sign in with their company mail address and password. Channels, DMs, threads, reactions, @mentions with notifications, search, pins, saved items, people groups, files, and huddles with video and screen sharing. It talks to `techomato-connect-api`. React, TypeScript, Vite, LiveKit.
 
 ## Run it locally
 
@@ -14,7 +14,7 @@ The web app for Techomato Connect, the internal chat. Staff sign in with their c
 ## Tests
 
 - Unit tests: `npm test`
-- End-to-end test (a real browser against the real API): the repo `techomato-connect-api` must sit next to this one, with Docker running. Once: `npx playwright install chromium`. Then `npx playwright test`. It starts the test database, Redis and a test mail server, builds and starts the API on port 3100 and the app on port 4173, runs the tests, and stops them again. Screenshots at 360 px width land in `e2e/screenshots/`.
+- End-to-end test (a real browser against the real API): the repo `techomato-connect-api` must sit next to this one, with Docker running. Once: `npx playwright install chromium`. Then `npx playwright test`. It starts the test database, Redis, a test mail server, Garage object storage and a LiveKit dev server (Chromium uses a fake camera and microphone), builds and starts the API on port 3100 and the app on port 4173, runs the tests, and stops them again. Screenshots at 360 px width land in `e2e/screenshots/`.
 
 ## Deploy on Techomato Cloud
 
@@ -22,4 +22,4 @@ The web app for Techomato Connect, the internal chat. Staff sign in with their c
 2. Build command `npm run build`, publish folder `dist`.
 3. Build variable: `VITE_API_URL=https://connect-api.<your domain>`.
 4. Domain: `connect.<your domain>`. Add a DNS record of type **AAAA**, **not proxied**.
-5. The API must be deployed first, with `WEB_ORIGIN=https://connect.<your domain>` and `COOKIE_DOMAIN=<your domain>` (see the API's README).
+5. The API must be deployed first, with `WEB_ORIGIN=https://connect.<your domain>` and `COOKIE_DOMAIN` empty (see the API's README). The Attach and Huddle buttons appear only when the API has storage and LiveKit set up.
