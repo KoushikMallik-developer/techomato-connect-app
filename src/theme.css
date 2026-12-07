@@ -424,7 +424,17 @@ button.emoji:hover { background: var(--raised); }
 .details.huddle .icon-btn:hover { background: #35373b; }
 .screens, .tiles { padding: 0 16px; }
 .screens .tile.big { aspect-ratio: 16 / 9; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+/* Few people get big tiles centred in the panel; more people share it in a grid; a shared screen takes the room. */
+.details.huddle { width: min(520px, 40vw); }
+.details.huddle .tiles { flex: 1; min-height: 0; overflow-y: auto; align-content: center; }
+.tiles[data-count="1"], .tiles[data-count="2"] { grid-template-columns: 1fr; }
+.tiles[data-count="3"], .tiles[data-count="4"] { grid-template-columns: 1fr 1fr; }
+/* Up to 4 people: rows share the panel's height, so tiles grow but never overlap. */
+.details.huddle .tiles:is([data-count="1"], [data-count="2"], [data-count="3"], [data-count="4"]) { grid-auto-rows: minmax(0, 1fr); align-content: stretch; overflow: hidden; }
+.details.huddle .tiles:is([data-count="1"], [data-count="2"], [data-count="3"], [data-count="4"]) .tile { aspect-ratio: auto; height: 100%; min-height: 0; }
+.details.huddle .screens + .tiles[data-count] { flex: none; align-content: start; grid-auto-rows: auto; overflow: visible; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
+.details.huddle .screens + .tiles[data-count] .tile { aspect-ratio: 4 / 3; height: auto; }
 .tile { margin: 0; position: relative; aspect-ratio: 16 / 10; background: #2c2d30; border-radius: 12px; overflow: hidden; display: grid; place-items: center; box-shadow: inset 0 0 0 2px transparent; }
 .tile.speaking { box-shadow: inset 0 0 0 3px var(--online); }
 .tile video { width: 100%; height: 100%; object-fit: cover; }
@@ -436,7 +446,12 @@ button.emoji:hover { background: var(--raised); }
   width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 50%; background: #35373b; color: #fff; box-shadow: none !important;
 }
 .round-btn:hover { background: #4a4b4f; }
-.round-btn[aria-pressed="false"] { background: #e8e8e8; color: #1d1c1d; }
+/* On is the calm dark button. A muted mic turns red and sharing your screen turns green, as in Slack;
+   a camera that is off keeps the dark button and LiveKit's crossed-out icon. */
+.round-btn[data-lk-source="microphone"][aria-pressed="false"] { background: #e01e5a; }
+.round-btn[data-lk-source="microphone"][aria-pressed="false"]:hover { background: #c21a4e; }
+.round-btn[data-lk-source="camera"][aria-pressed="false"] { color: #ababad; }
+.round-btn[data-lk-source="screen_share"][aria-pressed="true"] { background: var(--online); }
 .round-btn svg { width: 20px; height: 20px; }
 .leave-btn { background: var(--error); color: #fff; min-height: 40px; border-radius: 20px; padding: 0 18px; }
 .leave-btn:hover { background: #c21a4e; }
@@ -624,3 +639,6 @@ video.attachment { max-width: min(480px, 100%); max-height: 360px; border-radius
 
 /* search matches */
 ::highlight(search) { background-color: #fdf3c7; color: #1d1c1d; }
+
+/* the call bar floats over the bottom of the sidebar: leave room so the last conversations can scroll clear of it */
+@media (min-width: 701px) { .workspace:has(.huddle-dock) .sidebar-scroll { padding-bottom: 136px; } }

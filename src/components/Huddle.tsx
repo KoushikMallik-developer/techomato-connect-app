@@ -69,7 +69,7 @@ function Stage({ title, onLeave, onMinimize }: { title: string; onLeave: () => v
         <button className="icon-btn" onClick={onMinimize} aria-label="Minimize" title="Minimize"><Icon name="chevron" size={20} /></button>
       </header>
       {screens.length > 0 && <div className="screens">{screens.map((t) => <Tile key={`${t.participant.identity}-s`} t={t} big />)}</div>}
-      <div className="tiles">{cams.map((t) => <Tile key={t.participant.identity} t={t} />)}</div>
+      <div className="tiles" data-count={Math.min(cams.length, 5)}>{cams.map((t) => <Tile key={t.participant.identity} t={t} />)}</div>
       <Controls onLeave={onLeave} />
       <details className="devices">
         <summary>Devices</summary>
