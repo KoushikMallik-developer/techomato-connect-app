@@ -1,10 +1,21 @@
-import { useCallback, useEffect, useState, type Dispatch, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type FormEvent } from "react";
 import { api } from "../api";
 import { conversationLabel, type Action, type Conversation, type Message, type State } from "../state";
 import MessageItem from "./MessageItem";
+import { onMessagesKeyDown } from "../a11y";
+
+/** The plain words of a search, without filters like in:#x, from:@y, before:, after:, has:. */
+export const searchWords = (q: string) =>
+  q.toLowerCase().split(/\s+/).filter((w) => w && !/^(in|from|before|after|has):/.test(w)).map((w) => w.replace(/^["']|["']$/g, "")).filter(Boolean);
 
 export type ListKind = "threads" | "mentions" | "saved" | "search";
-const TITLES: Record<ListKind, string> = { threads: "Threads", mentions: "Mentions", saved: "Saved", search: "Search" };
+const TITLES: Record<ListKind, string> = { threads: "Threads", mentions: "Activity", saved: "Later", search: "Search" };
+const EMPTY: Record<ListKind, string> = {
+  threads: "Threads you follow show up here.",
+  mentions: "When someone mentions you, you'll see it here.",
+  saved: "Save messages from their toolbar to come back to them later.",
+  search: "",
+};
 type Entry = { message: Message; unread?: number };
 
 /** Messages from many conversations: followed threads, mentions of me, saved items or search results. */
@@ -20,6 +31,33 @@ export default function ListView({ state, kind, dispatch, onOpen, onJoined, init
   const [error, setError] = useState("");
   const [query, setQuery] = useState(initialQuery);
   const [more, setMore] = useState(false);
+  const [searched, setSearched] = useState(initialQuery); // the query the results are for, not what is typed now
+  const results = useRef<HTMLDivElement>(null);
+  // Search results mark the words that matched, as Slack does. The CSS Custom Highlight API paints them without
+  // touching the message markup; browsers without it simply show no marks.
+  useEffect(() => {
+    const reg = (globalThis as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights;
+    const H = (globalThis as { Highlight?: new (...r: Range[]) => unknown }).Highlight;
+    if (!reg || !H) return;
+    const words = kind === "search" ? searchWords(searched) : [];
+    const ranges: Range[] = [];
+    if (words.length && results.current) {
+      const walk = document.createTreeWalker(results.current, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        if (!n.parentElement?.closest(".body")) continue;
+        const text = n.textContent!.toLowerCase();
+        for (const w of words)
+          for (let at = text.indexOf(w); at >= 0; at = text.indexOf(w, at + w.length)) {
+            const r = document.createRange();
+            r.setStart(n, at);
+            r.setEnd(n, at + w.length);
+            ranges.push(r);
+          }
+      }
+    }
+    reg.set("search", new H(...ranges));
+    return () => void reg.delete("search");
+  }, [entries, searched, kind]);
 
   const fetchList = useCallback(async (q: string, before?: number) => {
     setError("");
@@ -53,29 +91,30 @@ export default function ListView({ state, kind, dispatch, onOpen, onJoined, init
   };
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    setSearched(query);
     void fetchList(query);
   };
 
   return (
     <section className="listview" aria-label={TITLES[kind]}>
-      <header className="convhead"><h1>{TITLES[kind]}</h1></header>
+      <header className="convhead list-head"><h1>{TITLES[kind]}</h1>{kind === "mentions" && <span className="pill-tab">Mentions</span>}</header>
       {kind === "search" && (
-        <form className="row search" onSubmit={submit} role="search">
+        <form className="search" onSubmit={submit} role="search">
           <input aria-label="Search messages" autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Words, in:#channel, from:@name, before:2026-12-31, has:file" />
           <button type="submit">Search</button>
         </form>
       )}
       {error && <p role="alert" className="error">{error} <button onClick={() => void fetchList(query)}>Retry</button></p>}
-      <div className="messages">
+      <div className="messages" tabIndex={0} onKeyDown={onMessagesKeyDown} ref={results}>
         {entries === null && <p className="muted">Loading…</p>}
-        {entries?.length === 0 && <p className="muted">{kind === "search" ? (query.trim() ? "No messages match." : "Type what you're looking for.") : "Nothing here yet."}</p>}
+        {entries?.length === 0 && <p className="muted">{kind === "search" ? (query.trim() ? "No messages match." : "Type what you're looking for.") : EMPTY[kind]}</p>}
         {entries?.map(({ message: m, unread }) => {
           const c = state.conversations.get(m.conversationId);
           const where = c ? (c.kind === "channel" ? `#${c.name}` : conversationLabel(c, state)) : "a channel you're not in";
           return (
             <div key={m.id} className="entry">
               <MessageItem state={state} m={m} conv={c} dispatch={dispatch} context={where} />
-              <div className="row">
+              <div className="entry-foot">
                 {unread ? <span className="badge">{unread} new {unread === 1 ? "reply" : "replies"}</span> : <span />}
                 {c ? (
                   <button className="secondary" onClick={() => onOpen(c.id, m.parentId ?? (kind === "threads" ? m.id : undefined))}>
@@ -95,7 +134,7 @@ export default function ListView({ state, kind, dispatch, onOpen, onJoined, init
           );
         })}
         {kind === "search" && more && entries?.length ? (
-          <button className="secondary" onClick={() => void fetchList(query, entries[entries.length - 1].message.id)}>More results</button>
+          <button className="secondary" onClick={() => void fetchList(searched, entries[entries.length - 1].message.id)}>More results</button>
         ) : null}
       </div>
     </section>

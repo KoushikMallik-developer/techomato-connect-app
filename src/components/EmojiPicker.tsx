@@ -16,7 +16,7 @@ export const recentEmoji = (): string[] => {
 };
 const remember = (e: string) => localStorage.setItem(RECENT_KEY, JSON.stringify([e, ...recentEmoji().filter((x) => x !== e)].slice(0, 8)));
 
-export default function EmojiPicker({ onPick, onClose }: { onPick: (emoji: string) => void; onClose: () => void }) {
+export default function EmojiPicker({ onPick, onClose, verb = "React with" }: { onPick: (emoji: string) => void; onClose: () => void; verb?: string }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     box.current?.querySelector("button")?.focus();
@@ -37,7 +37,7 @@ export default function EmojiPicker({ onPick, onClose }: { onPick: (emoji: strin
   };
   const grid = (list: string[], label: string) => (
     <div role="group" aria-label={label} className="emoji-grid">
-      {list.map((e) => <button key={label + e} type="button" className="emoji" aria-label={`React with ${e}`} onClick={() => pick(e)}>{e}</button>)}
+      {list.map((e) => <button key={label + e} type="button" className="emoji" aria-label={`${verb} ${e}`} onClick={() => pick(e)}>{e}</button>)}
     </div>
   );
   return (

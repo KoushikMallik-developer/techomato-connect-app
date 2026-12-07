@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "../src/App";
 import { installFakeApi, user, type Routes } from "./fakeApi";
-import { general, person } from "./helpers";
+import { addChannels, general, messageMenu, person } from "./helpers";
 import { installFakeSocket, last } from "./fakeSocket";
 
 afterEach(() => {
@@ -64,7 +64,7 @@ it("a failed send shows Not sent and Retry resends the same clientId", async () 
   render(<App />);
   await userEvent.type(await screen.findByRole("textbox", { name: "Message #general" }), "hello{Enter}");
   await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
-  await screen.findByRole("button", { name: /^Edit message/ }); // server copy replaced the pending one
+  await screen.findByRole("button", { name: /^More actions for message/ }); // server copy replaced the pending one
   expect(posts).toHaveLength(2);
   expect(posts[0].clientId).toBeTruthy();
   expect(posts[1]).toEqual(posts[0]);
@@ -120,13 +120,16 @@ it("shows a message that fails to load without breaking the view", async () => {
   expect(screen.getByRole("textbox", { name: "Message #general" })).toBeInTheDocument();
 });
 
-it("Edit and Delete are always focusable buttons with distinguishing names", async () => {
+it("the ⋮ menu is a focusable button and holds Edit and Delete with distinguishing names", async () => {
   installFakeApi(base([msg(1, 1, "mine", "2026-01-05T10:00:00Z")]));
   render(<App />);
-  const edit = await screen.findByRole("button", { name: /^Edit message from Koushik Mallik at / });
-  expect(screen.getByRole("button", { name: /^Delete message from Koushik Mallik at / })).toBeInTheDocument();
-  edit.focus();
-  expect(edit).toHaveFocus();
+  const more = await screen.findByRole("button", { name: /^More actions for message from Koushik Mallik at / });
+  more.focus();
+  expect(more).toHaveFocus();
+  const menu = await messageMenu();
+  expect(within(menu).getAllByRole("menuitem")[0]).toHaveFocus(); // the menu takes focus
+  expect(within(menu).getByRole("menuitem", { name: /^Edit message from Koushik Mallik at / })).toBeInTheDocument();
+  expect(within(menu).getByRole("menuitem", { name: /^Delete message from Koushik Mallik at / })).toBeInTheDocument();
 });
 
 it("delete replaces the message with the server copy", async () => {
@@ -135,7 +138,7 @@ it("delete replaces the message with the server copy", async () => {
     "DELETE /messages/1": { json: msg(1, 1, "", "2026-01-05T10:00:00Z", { deletedAt: "2026-01-05T10:09:00Z" }) },
   });
   render(<App />);
-  await userEvent.click(await screen.findByRole("button", { name: /^Delete message/ }));
+  await userEvent.click(within(await messageMenu()).getByRole("menuitem", { name: /^Delete message/ }));
   expect(await screen.findByText("This message was deleted")).toBeInTheDocument();
 });
 
@@ -145,7 +148,7 @@ it("a failed delete shows its own error, not the load banner with Retry", async 
     "DELETE /messages/1": { status: 403, json: { error: "Cannot delete" } },
   });
   render(<App />);
-  await userEvent.click(await screen.findByRole("button", { name: /^Delete message/ }));
+  await userEvent.click(within(await messageMenu()).getByRole("menuitem", { name: /^Delete message/ }));
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent("Cannot delete");
   expect(within(alert).queryByRole("button", { name: "Retry" })).toBeNull();
@@ -166,7 +169,7 @@ it("an edit in progress does not leak into a conversation opened from the channe
   await screen.findByText("mine");
   await userEvent.type(box, "{ArrowUp}");
   expect(box).toHaveValue("mine");
-  await userEvent.click(screen.getByRole("button", { name: /Browse channels/i }));
+  await addChannels("Browse channels");
   await userEvent.click(await screen.findByRole("button", { name: "Join random" }));
   const next = await screen.findByRole("textbox", { name: "Message #random" });
   expect(next).toHaveValue("");
@@ -200,4 +203,28 @@ it("does not send typing while editing a message", async () => {
   await userEvent.keyboard("{Escape}"); // control: once not editing, typing does send
   await userEvent.type(box, "y");
   expect(last().sent.filter((e) => e.type === "typing")).toEqual([{ type: "typing", conversationId: 1 }]);
+});
+
+it("sends my messages one at a time, so the server numbers them in the order I typed", async () => {
+  const bodies: string[] = [];
+  let release!: () => void;
+  const firstHeld = new Promise<void>((r) => (release = r));
+  let n = 0;
+  installFakeApi({
+    ...base([]),
+    "POST /conversations/1/messages": async (b) => {
+      bodies.push(b.body);
+      const id = 10 + ++n;
+      if (id === 11) await firstHeld; // the first send is slow
+      return { status: 201, json: msg(id, 1, b.body, "2026-01-05T12:00:00Z", { clientId: b.clientId }) };
+    },
+  });
+  render(<App />);
+  const box = await screen.findByRole("textbox", { name: "Message #general" });
+  await userEvent.type(box, "one{Enter}");
+  await userEvent.type(box, "two{Enter}");
+  await new Promise((r) => setTimeout(r, 50));
+  expect(bodies).toEqual(["one"]); // "two" waits for "one"
+  release();
+  await waitFor(() => expect(bodies).toEqual(["one", "two"]));
 });

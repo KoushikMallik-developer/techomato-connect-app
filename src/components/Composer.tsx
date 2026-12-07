@@ -1,21 +1,30 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type KeyboardEvent } from "react";
 import { api } from "../api";
 import { sendTyping } from "../live";
+import { playSound } from "../sounds";
 import { mentionText } from "../markdown";
 import { namesFor } from "../notify";
 import { conversationLabel, type Action, type Conversation, type Message, type State } from "../state";
 import { formatSize, uploadFile, type FileInfo } from "../upload";
-import Icon from "./Icon";
+import Icon, { type IconName } from "./Icon";
+import EmojiPicker from "./EmojiPicker";
+
+// One send at a time: the server numbers messages as they arrive, so parallel sends could reach others out of order.
+let sending: Promise<void> = Promise.resolve();
 
 // Used by the composer and by Retry; a retry passes the same clientId so the server de-duplicates.
-export async function sendMessage(dispatch: Dispatch<Action>, conv: Conversation, message: Message) {
-  dispatch({ type: "messageSending", conversationId: conv.id, message });
-  try {
-    const sent = await api<Message>("POST", `/conversations/${conv.id}/messages`, { body: message.body, clientId: message.clientId, fileIds: message.fileIds });
-    dispatch({ type: "messageSent", conversationId: conv.id, message: sent });
-  } catch {
-    dispatch({ type: "messageFailed", conversationId: conv.id, clientId: message.clientId! });
-  }
+export function sendMessage(dispatch: Dispatch<Action>, conv: Conversation, message: Message): Promise<void> {
+  dispatch({ type: "messageSending", conversationId: conv.id, message }); // shown at once, sent in turn
+  sending = sending.then(async () => {
+    try {
+      const sent = await api<Message>("POST", `/conversations/${conv.id}/messages`, { body: message.body, clientId: message.clientId, fileIds: message.fileIds });
+      dispatch({ type: "messageSent", conversationId: conv.id, message: sent });
+      playSound("sent");
+    } catch {
+      dispatch({ type: "messageFailed", conversationId: conv.id, clientId: message.clientId! });
+    }
+  });
+  return sending;
 }
 
 type Option = { label: string; token: string; note?: string };
@@ -118,6 +127,35 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
     setUploads([]);
   };
 
+  const [formatting, setFormatting] = useState(() => !window.matchMedia?.("(max-width: 700px)").matches); // phones start compact; Aa shows it
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  /** Wraps the selection (or a placeholder) in markdown, as Slack's formatting buttons do. */
+  function format(before: string, after = before, placeholder = "") {
+    const el = box.current;
+    const a = el?.selectionStart ?? text.length;
+    const b = el?.selectionEnd ?? a;
+    const inner = text.slice(a, b) || placeholder;
+    caret.current = a + before.length + inner.length;
+    setText(text.slice(0, a) + before + inner + after + text.slice(b));
+    el?.focus();
+  }
+  function quote() {
+    const a = box.current?.selectionStart ?? text.length;
+    const start = text.lastIndexOf("\n", a - 1) + 1;
+    caret.current = a + 2;
+    setText(text.slice(0, start) + "> " + text.slice(start));
+    box.current?.focus();
+  }
+  function mention() {
+    const a = box.current?.selectionStart ?? text.length;
+    format(a > 0 && !/\s/.test(text[a - 1]) ? " @" : "@", "");
+    setQuery("");
+    setSel(0);
+  }
+  const tool = (name: string, icon: IconName, run: () => void) => (
+    <button type="button" className="icon-btn" aria-label={name} title={name} onMouseDown={(e) => e.preventDefault()} onClick={run}><Icon name={icon} size={16} /></button>
+  );
+
   async function submit() {
     const body = toTokens(text.trim());
     if (uploads.some((u) => !u.file && !u.error)) return setError("Wait for the uploads to finish");
@@ -142,6 +180,7 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
       try {
         const message = await api<Message>("POST", `/conversations/${conv.id}/messages`, { body, clientId: crypto.randomUUID(), parentId, alsoInChannel, fileIds });
         dispatch({ type: "message/new", message });
+        playSound("sent");
         clear();
         setAlsoInChannel(false);
       } catch (e) {
@@ -200,7 +239,6 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
         e.preventDefault();
         addFiles([...e.dataTransfer.files]);
       }}>
-      {editing && <p className="muted">Editing message — Enter to save, Esc to cancel</p>}
       {error && <p role="alert" className="error">{error}</p>}
       {options.length > 0 && (
         <ul id={listId} role="listbox" aria-label="People and groups" className="suggest">
@@ -211,51 +249,83 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
           ))}
         </ul>
       )}
-      {uploads.length > 0 && (
-        <ul className="uploads" aria-label="Attachments">
-          {uploads.map((u) => (
-            <li key={u.key} className={u.error ? "error" : undefined}>
-              <span className="name">{u.name}</span> <span className="muted">{formatSize(u.size)}</span>{" "}
-              {u.error ? u.error : u.file ? "ready" : <progress max={1} value={u.progress} aria-label={`Uploading ${u.name}`} />}
-              <button type="button" className="secondary" aria-label={`Remove ${u.name}`} onClick={() => removeUpload(u)}>{u.file || u.error ? "Remove" : "Cancel"}</button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="composer-box">
-      <textarea ref={box} placeholder={editing ? "Edit message" : `Message ${label}`} onPaste={(e) => {
-        if (canAttach && e.clipboardData.files.length) {
-          e.preventDefault();
-          addFiles([...e.clipboardData.files]);
-        }
-      }} aria-label={`Message ${label}`} rows={2} value={text}
-        aria-autocomplete="list" aria-controls={options.length ? listId : undefined} aria-activedescendant={options.length ? `${listId}${at}` : undefined}
-        onChange={(e) => {
-          setText(e.target.value);
-          const m = /(?:^|\s)@([^\s@]{0,30})$/.exec(e.target.value.slice(0, e.target.selectionStart ?? e.target.value.length));
-          setQuery(m ? m[1] : null);
-          setSel(0);
-          if (e.target.value && !editing && !parentId) sendTyping(conv.id);
-        }} onKeyDown={onKeyDown} />
-      <div className="composer-tools">
-      {canAttach && (
-        <>
-          <button type="button" className="icon-btn round" aria-label="Attach files" title="Attach files" onClick={() => picker.current?.click()}><Icon name="plus" /></button>
-          <input ref={picker} type="file" multiple hidden aria-label="Choose files to attach" onChange={(e) => {
-            addFiles([...(e.target.files ?? [])]);
-            e.target.value = "";
-          }} />
-        </>
-      )}
+      <div className={`composer-box${editing ? " editing" : ""}`}>
+        {formatting && (
+          <div className="format-bar" role="toolbar" aria-label="Formatting">
+            {tool("Bold", "bold", () => format("**", "**"))}
+            {tool("Italic", "italic", () => format("*", "*"))}
+            {tool("Strikethrough", "strike", () => format("~~", "~~"))}
+            <span className="sep" />
+            {tool("Link", "link", () => format("[", "](https://)", "link text"))}
+            <span className="sep" />
+            {tool("Blockquote", "quote", quote)}
+            {tool("Code", "code", () => format("`", "`"))}
+            {tool("Code block", "codeblock", () => format("```\n", "\n```"))}
+          </div>
+        )}
+        {uploads.length > 0 && (
+          <ul className="uploads" aria-label="Attachments">
+            {uploads.map((u) => (
+              <li key={u.key} className={u.error ? "error" : undefined}>
+                <Icon name="file" size={24} />
+                <span className="file-text">
+                  <span className="name">{u.name}</span>
+                  <span className="muted">
+                    {u.error ? u.error : u.file ? "ready" : <progress max={1} value={u.progress} aria-label={`Uploading ${u.name}`} />} · {formatSize(u.size)}
+                  </span>
+                </span>
+                <button type="button" className="icon-btn remove" aria-label={`Remove ${u.name}`} title={u.file || u.error ? "Remove" : "Cancel"} onClick={() => removeUpload(u)}><Icon name="close" size={14} /></button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <textarea ref={box} placeholder={editing ? "Edit message" : `Message ${label}`} onPaste={(e) => {
+          if (canAttach && e.clipboardData.files.length) {
+            e.preventDefault();
+            addFiles([...e.clipboardData.files]);
+          }
+        }} aria-label={`Message ${label}`} rows={1} value={text}
+          aria-autocomplete="list" aria-controls={options.length ? listId : undefined} aria-activedescendant={options.length ? `${listId}${at}` : undefined}
+          onChange={(e) => {
+            setText(e.target.value);
+            const m = /(?:^|\s)@([^\s@]{0,30})$/.exec(e.target.value.slice(0, e.target.selectionStart ?? e.target.value.length));
+            setQuery(m ? m[1] : null);
+            setSel(0);
+            if (e.target.value && !editing && !parentId) sendTyping(conv.id);
+          }} onKeyDown={onKeyDown} />
+        <div className="composer-tools">
+          {canAttach && (
+            <>
+              <button type="button" className="icon-btn round" aria-label="Attach files" title="Attach files" onClick={() => picker.current?.click()}><Icon name="plus" /></button>
+              <input ref={picker} type="file" multiple hidden aria-label="Choose files to attach" onChange={(e) => {
+                addFiles([...(e.target.files ?? [])]);
+                e.target.value = "";
+              }} />
+            </>
+          )}
+          <button type="button" className="icon-btn text-btn" aria-label="Show formatting" aria-pressed={formatting} title={formatting ? "Hide formatting" : "Show formatting"}
+            onClick={() => setFormatting((v) => !v)}><span aria-hidden="true">Aa</span></button>
+          <span className="emoji-wrap">
+            <button type="button" className="icon-btn" aria-label="Emoji" title="Emoji" aria-expanded={emojiOpen} onClick={() => setEmojiOpen((v) => !v)}><Icon name="smile" /></button>
+            {emojiOpen && <EmojiPicker verb="Insert" onPick={(e) => format(e, "")} onClose={() => setEmojiOpen(false)} />}
+          </span>
+          <button type="button" className="icon-btn" aria-label="Mention someone" title="Mention someone" onMouseDown={(e) => e.preventDefault()} onClick={mention}><Icon name="at" /></button>
+          {editing ? (
+            <span className="edit-buttons">
+              <button type="button" className="secondary small" onClick={() => { onEdit(null); clear(); setError(""); }}>Cancel</button>
+              <button type="button" className="small" onClick={() => void submit()}>Save</button>
+            </span>
+          ) : (
+            <button type="button" className={`send${text.trim() || uploads.length ? " ready" : ""}`} aria-label="Send" title="Send now (Enter)"
+              disabled={!text.trim() && !uploads.length} onClick={() => void submit()}><Icon name="send" size={16} /></button>
+          )}
+        </div>
+      </div>
       {parentId && conv.kind === "channel" && !editing && (
-        <label className="check">
+        <label className="check also">
           <input type="checkbox" checked={alsoInChannel} onChange={(e) => setAlsoInChannel(e.target.checked)} /> Also send to #{conv.name}
         </label>
       )}
-      <button type="button" className="send" aria-label={editing ? "Save edit" : "Send"} title={editing ? "Save (Enter)" : "Send (Enter)"}
-        disabled={!text.trim() && !uploads.length} onClick={() => void submit()}><Icon name="send" size={16} /></button>
-      </div>
-      </div>
     </div>
   );
 }

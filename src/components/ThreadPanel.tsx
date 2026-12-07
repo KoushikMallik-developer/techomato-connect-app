@@ -3,6 +3,8 @@ import { api } from "../api";
 import { conversationLabel, type Action, type Conversation, type Message, type State } from "../state";
 import Composer from "./Composer";
 import MessageItem from "./MessageItem";
+import Icon from "./Icon";
+import { onMessagesKeyDown } from "../a11y";
 
 /** The side panel for one thread: the parent, its replies and a reply box. */
 export default function ThreadPanel({ state, conv, parentId, dispatch, onClose }: {
@@ -51,15 +53,16 @@ export default function ThreadPanel({ state, conv, parentId, dispatch, onClose }
 
   return (
     <aside className="details thread" aria-label="Thread">
-      <header className="row">
+      <header className="panel-head">
         <h2>Thread <span className="muted">{name}</span></h2>
-        <button className="secondary" onClick={() => void follow(!iFollow)}>{iFollow ? "Unfollow" : "Follow"}</button>
-        <button className="secondary" onClick={onClose} aria-label="Close thread">Close</button>
+        <button className="secondary small" aria-pressed={iFollow} title={iFollow ? "You get notified about new replies" : "Get notified about new replies"}
+          onClick={() => void follow(!iFollow)}>{iFollow ? "Unfollow" : "Follow"}</button>
+        <button className="icon-btn" onClick={onClose} aria-label="Close thread" title="Close"><Icon name="close" size={20} /></button>
       </header>
       {error && <p role="alert" className="error">{error} <button onClick={() => void load()}>Retry</button></p>}
-      <div className="messages" role="log" aria-label="Thread replies" ref={box}>
+      <div className="messages" role="log" aria-label="Thread replies" ref={box} tabIndex={0} onKeyDown={onMessagesKeyDown}>
         {thread && <MessageItem state={state} m={thread.parent} conv={conv} dispatch={dispatch} inThread />}
-        {thread && <div className="day" role="separator">{thread.replies.length} {thread.replies.length === 1 ? "reply" : "replies"}</div>}
+        {thread && <div className="reply-count" role="separator">{thread.replies.length} {thread.replies.length === 1 ? "reply" : "replies"}</div>}
         {thread?.replies.map((m) => <MessageItem key={m.id} state={state} m={m} conv={conv} dispatch={dispatch} onEdit={setEditing} inThread />)}
       </div>
       <Composer state={state} conv={conv} dispatch={dispatch} editing={editing} onEdit={setEditing} parentId={parentId} />

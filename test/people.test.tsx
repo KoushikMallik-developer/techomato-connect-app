@@ -45,7 +45,7 @@ it("narrow screens: opening a conversation shows it, Back returns to the list", 
     "POST /conversations/1/read": { json: {} },
   });
   const { container } = render(<App />);
-  await userEvent.click(await screen.findByRole("button", { name: /general/ }));
+  await userEvent.click(await within(await screen.findByRole("navigation", { name: "Conversations" })).findByRole("button", { name: /general/ }));
   expect(container.querySelector(".workspace")).toHaveClass("show-chat");
   await userEvent.click(screen.getByRole("button", { name: "Back" }));
   expect(container.querySelector(".workspace")).not.toHaveClass("show-chat");

@@ -1,4 +1,5 @@
 import { fileUrl, formatSize, type FileInfo } from "../upload";
+import Icon from "./Icon";
 
 const IMAGE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const VIDEO = /^video\/(mp4|webm|ogg)$/;
@@ -21,7 +22,7 @@ export default function Attachments({ files }: { files: FileInfo[] }) {
         if (AUDIO.test(f.mime)) return <audio key={f.id} className="attachment" src={url} controls preload="metadata" aria-label={f.name} />;
         return (
           <div key={f.id} className="attachment card-file">
-            <span aria-hidden="true">📄</span>
+            <Icon name="file" size={28} />
             <span className="name">{f.name}</span>
             <span className="muted">{formatSize(f.size)}</span>
             <a href={url} download={f.name}>Download</a>

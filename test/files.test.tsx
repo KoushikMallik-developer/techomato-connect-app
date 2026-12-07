@@ -56,7 +56,7 @@ it("attaching a file and sending with no text posts its id", async () => {
   render(<App />);
   await userEvent.upload(await screen.findByLabelText("Choose files to attach"), new File(["%PDF"], "plan.pdf", { type: "application/pdf" }));
   const list = await screen.findByRole("list", { name: "Attachments" });
-  await within(list).findByText("ready");
+  await within(list).findByText(/ready/);
   await userEvent.type(screen.getByRole("textbox", { name: "Message #general" }), "{Enter}");
   await waitFor(() => expect(calls.find((c) => c.method === "POST" && c.path === "/conversations/1/messages")?.body).toMatchObject({ body: "", fileIds: [7] }));
   const log = screen.getByRole("log");

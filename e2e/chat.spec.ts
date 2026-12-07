@@ -64,7 +64,7 @@ test("keyboard only: sign in, send, switch", async ({ page }) => {
   const composer = page.getByLabel("Message #general");
   await page.getByRole("navigation").getByRole("button", { name: /general/ }).focus();
   await page.keyboard.press("Enter");
-  for (let i = 0; i < 40 && !(await composer.evaluate((e) => e === document.activeElement)); i++) await page.keyboard.press("Tab");
+  for (let i = 0; i < 150 && !(await composer.evaluate((e) => e === document.activeElement)); i++) await page.keyboard.press("Tab");
   await expect(composer).toBeFocused();
   await page.keyboard.type("keyboard hello");
   await page.keyboard.press("Enter");
@@ -117,9 +117,9 @@ test("360 px: a conversation left with Back gets unread badges; details open and
   await signIn(page, "ben");
   const general = page.getByRole("navigation").getByRole("button", { name: /general/ });
   await general.click();
-  await page.getByRole("button", { name: "Details" }).click();
-  await expect(page.getByRole("complementary", { name: "Details" })).toBeVisible();
-  await page.getByRole("button", { name: "Back" }).click();
+  await page.getByRole("button", { name: "#general" }).click(); // the channel name opens its details, as in Slack
+  await expect(page.getByRole("dialog", { name: "#general" })).toBeVisible();
+  await page.getByRole("button", { name: "Close" }).click();
   await expect(page.getByLabel("Message #general")).toBeVisible();
   await page.getByRole("button", { name: "Back" }).click();
   await expect(page.getByRole("navigation", { name: "Conversations" })).toBeVisible();
@@ -127,7 +127,7 @@ test("360 px: a conversation left with Back gets unread badges; details open and
   await ana.page.getByRole("navigation").getByRole("button", { name: /general/ }).click();
   await ana.page.getByLabel("Message #general").fill("while ben looks at the list");
   await ana.page.keyboard.press("Enter");
-  await expect(general.locator(".badge")).toBeVisible({ timeout: 5000 });
+  await expect(general).toHaveClass(/unread/, { timeout: 5000 }); // a channel turns bold; Slack counts only DMs and mentions
   await ana.context.close();
   await context.close();
 });

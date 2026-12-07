@@ -22,7 +22,7 @@ it("Ctrl+K filters channels and people; Enter on a channel opens it", async () =
   const dialog = screen.getByRole("dialog", { name: "Quick switcher" });
   expect(within(dialog).getAllByRole("option")).toHaveLength(4);
   await userEvent.type(within(dialog).getByLabelText("Jump to"), "des");
-  expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["▸ #design"]);
+  expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["#design"]);
   await userEvent.keyboard("{Enter}");
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("#design");
   expect(screen.queryByRole("dialog")).toBeNull();

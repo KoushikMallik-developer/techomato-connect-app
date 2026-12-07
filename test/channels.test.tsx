@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "../src/App";
 import { installFakeApi, user } from "./fakeApi";
-import { conv, general, person } from "./helpers";
+import { addChannels, conv, general, openDetails, person } from "./helpers";
 
 afterEach(() => vi.unstubAllGlobals());
 const base = { "GET /me": { json: user }, "GET /users": { json: [user, person(2, "Asha Rao")] } };
@@ -11,7 +11,7 @@ const base = { "GET /me": { json: user }, "GET /users": { json: [user, person(2,
 it("shows the channel name rule before sending and blocks a bad name", async () => {
   const calls = installFakeApi({ ...base, "GET /conversations": { json: [general] } });
   render(<App />);
-  await userEvent.click(await screen.findByRole("button", { name: "New channel" }));
+  await addChannels("Create a new channel");
   const dialog = screen.getByRole("dialog", { name: "New channel" });
   await userEvent.type(within(dialog).getByLabelText("Name"), "Bad Name");
   expect(within(dialog).getByText(/lowercase letters, numbers, hyphens or underscores/)).toHaveClass("error");
@@ -22,7 +22,7 @@ it("shows the channel name rule before sending and blocks a bad name", async () 
 it("creates a valid channel and opens it", async () => {
   installFakeApi({ ...base, "GET /conversations": { json: [general] }, "POST /channels": (b) => ({ json: conv(9, { name: b.name }) }) });
   render(<App />);
-  await userEvent.click(await screen.findByRole("button", { name: "New channel" }));
+  await addChannels("Create a new channel");
   await userEvent.type(screen.getByLabelText("Name"), "ops-team");
   await userEvent.click(screen.getByRole("button", { name: "Create channel" }));
   expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent("#ops-team");
@@ -36,7 +36,7 @@ it("browse lists public channels and Join moves one into the sidebar", async () 
     "POST /channels/5/join": { json: conv(5, { name: "design" }) },
   });
   render(<App />);
-  await userEvent.click(await screen.findByRole("button", { name: "Browse channels" }));
+  await addChannels("Browse channels");
   const dialog = await screen.findByRole("dialog", { name: "Browse channels" });
   expect(await within(dialog).findByText("#design")).toBeInTheDocument();
   expect(within(dialog).queryByText("#general")).not.toBeInTheDocument();
@@ -65,12 +65,14 @@ it("#general has no Leave or Archive; other channels do, and leaving removes the
   installFakeApi({ ...base, "GET /conversations": { json: [general, conv(4, { name: "random" })] }, "POST /channels/4/leave": { status: 204 } });
   render(<App />);
   const nav = await screen.findByRole("navigation", { name: "Conversations" });
-  expect(screen.queryByRole("complementary", { name: "Details" })).not.toBeInTheDocument(); // closed until asked for, as in Slack
-  await userEvent.click(await screen.findByRole("button", { name: "Details" }));
-  expect(await screen.findByRole("complementary", { name: "Details" })).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument(); // closed until asked for, as in Slack
+  await openDetails("general");
+  expect(await screen.findByRole("dialog", { name: "#general" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Leave channel" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Archive channel" })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Close" }));
   await userEvent.click(within(nav).getByRole("button", { name: /random/ }));
+  await openDetails("random");
   await userEvent.click(screen.getByRole("button", { name: "Leave channel" }));
   expect(within(nav).queryByRole("button", { name: /random/ })).not.toBeInTheDocument();
 });
@@ -83,7 +85,7 @@ it.each([
   installFakeApi({ ...base, "GET /me": me, "GET /conversations": { json: [general, conv(4, { name: "random", createdBy })] } });
   render(<App />);
   await userEvent.click(await within(await screen.findByRole("navigation", { name: "Conversations" })).findByRole("button", { name: /random/ }));
-  await userEvent.click(await screen.findByRole("button", { name: "Details" }));
+  await openDetails("random");
   await screen.findByRole("button", { name: "Leave channel" });
   expect(!!screen.queryByRole("button", { name: "Archive channel" })).toBe(shown);
 });
