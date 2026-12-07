@@ -5,6 +5,7 @@ import { namesFor } from "../notify";
 import { conversationLabel, type Conversation, type Message, type State } from "../state";
 import { fileUrl, formatSize, type FileInfo } from "../upload";
 import Dialog from "./Dialog";
+import PeoplePicker from "./PeoplePicker";
 import Icon, { Avatar } from "./Icon";
 
 export type DetailsTab = "about" | "members" | "pins" | "files" | "settings";
@@ -17,7 +18,7 @@ export default function DetailsPanel({ state, conv, tab: firstTab = "about", onU
 }) {
   const [tab, setTab] = useState<DetailsTab>(firstTab);
   const [topic, setTopic] = useState(conv.topic);
-  const [invitee, setInvitee] = useState("");
+  const [invitees, setInvitees] = useState<Set<number>>(new Set());
   const [error, setError] = useState("");
   const isChannel = conv.kind === "channel";
   const isGeneral = isChannel && conv.name === "general";
@@ -94,13 +95,14 @@ export default function DetailsPanel({ state, conv, tab: firstTab = "about", onU
         {tab === "members" && (
           <>
             {isChannel && !conv.archivedAt && (
-              <form className="invite" onSubmit={(e) => { e.preventDefault(); if (invitee) run(async () => { await api("POST", `${base}/members`, { userIds: [Number(invitee)] }); onUpdated({ ...conv, memberIds: [...conv.memberIds, Number(invitee)] }); setInvitee(""); }, "Could not invite"); }}>
-                <label className="sr-only" htmlFor="invitee">Invite</label>
-                <select id="invitee" value={invitee} onChange={(e) => setInvitee(e.target.value)}>
-                  <option value="">Add people…</option>
-                  {candidates.map((u) => <option key={u.id} value={u.id}>{u.displayName}</option>)}
-                </select>
-                <button type="submit" disabled={!invitee}>Invite</button>
+              <form className="box invite" onSubmit={(e) => {
+                e.preventDefault();
+                const ids = [...invitees];
+                if (ids.length) run(async () => { await api("POST", `${base}/members`, { userIds: ids }); onUpdated({ ...conv, memberIds: [...conv.memberIds, ...ids] }); setInvitees(new Set()); }, "Could not invite");
+              }}>
+                <PeoplePicker label="Add people" people={candidates} picked={invitees}
+                  onToggle={(id) => setInvitees((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; })} />
+                <button type="submit" disabled={!invitees.size}>{invitees.size > 1 ? `Invite ${invitees.size} people` : "Invite"}</button>
               </form>
             )}
             <ul className="people">

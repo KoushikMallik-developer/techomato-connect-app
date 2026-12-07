@@ -175,6 +175,13 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
     if (firstHash.current && firstHash.current !== "#/") applyRoute(firstHash.current);
     setRouted(true);
   }, [loaded, routed, applyRoute]);
+  // The tab title says where you are and how many mentions and DMs wait, as Slack's does: "(3) #general · Techomato Connect".
+  const waiting = [...state.conversations.values()].reduce((n, c) => n + (c.archivedAt || c.muted ? 0 : (c.mentions ?? 0) + (c.kind === "dm" ? c.unread : 0)), 0);
+  const place = view ? { threads: "Threads", mentions: "Activity", saved: "Later", search: "Search" }[view] : current ? (current.kind === "channel" ? `#${current.name}` : conversationLabel(current, state)) : "";
+  useEffect(() => {
+    document.title = `${waiting ? `(${waiting}) ` : ""}${place ? `${place} · ` : ""}Techomato Connect`;
+  }, [waiting, place]);
+  useEffect(() => () => void (document.title = "Techomato Connect"), []);
   const replaceNext = useRef(true); // the first address, and one fixed up after Back, replace instead of adding a step
   const [pops, setPops] = useState(0); // re-checks the address after Back even when the screen does not change
   useEffect(() => {

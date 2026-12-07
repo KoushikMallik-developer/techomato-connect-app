@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { api, type User } from "../api";
 import type { Conversation } from "../state";
 import Dialog from "./Dialog";
+import PeoplePicker from "./PeoplePicker";
 
 export const MAX_OTHERS = 8; // group DMs hold at most 9 people including you
 
@@ -28,15 +29,7 @@ export default function NewDM({ me, users, onCreated, onClose }: { me: User; use
   return (
     <Dialog title="New message" onClose={onClose}>
       <form onSubmit={submit} className="stack">
-        <fieldset>
-          <legend>People (up to {MAX_OTHERS} others)</legend>
-          {users.filter((u) => u.id !== me.id && !u.deactivatedAt).map((u) => (
-            <label key={u.id} className="check">
-              <input type="checkbox" checked={picked.has(u.id)} disabled={!picked.has(u.id) && picked.size >= MAX_OTHERS} onChange={() => toggle(u.id)} />
-              {u.displayName}
-            </label>
-          ))}
-        </fieldset>
+        <PeoplePicker label="People" max={MAX_OTHERS} people={users.filter((u) => u.id !== me.id && !u.deactivatedAt)} picked={picked} onToggle={toggle} />
         {error && <p role="alert" className="error">{error}</p>}
         <button type="submit" disabled={picked.size === 0}>Start conversation</button>
       </form>
