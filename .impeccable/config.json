@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "src/theme.css"
+        ],
+        "createdAt": "2026-12-07T15:41:00.783Z",
+        "reason": "assistant triage: L198 is the quote bar on markdown blockquotes in messages (standard chat quote rendering, as in Slack), not an accent on a card"
+      }
+    ]
+  }
+}
