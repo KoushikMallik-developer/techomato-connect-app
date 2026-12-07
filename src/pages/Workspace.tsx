@@ -14,6 +14,7 @@ import ListView, { type ListKind } from "../components/ListView";
 import ThreadPanel from "../components/ThreadPanel";
 import type { ActiveHuddle } from "../components/Huddle";
 import IncomingCall from "../components/IncomingCall";
+import Preferences from "../components/Preferences";
 import Icon, { Avatar, type IconName } from "../components/Icon";
 
 const Huddle = lazy(() => import("../components/Huddle")); // LiveKit is large: load it with the first call
@@ -26,7 +27,7 @@ const NARROW = "(max-width: 700px)"; // keep in step with theme.css
 
 export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut: () => void }) {
   const [state, dispatch] = useReducer(reduce, user, initialState);
-  const [dialog, setDialog] = useState<"browse" | "channel" | "dm" | "switch" | "groups" | null>(null);
+  const [dialog, setDialog] = useState<"browse" | "channel" | "dm" | "switch" | "groups" | "prefs" | null>(null);
   const [view, setView] = useState<ListKind | null>(null); // a cross-conversation list instead of a conversation
   const [thread, setThread] = useState<{ convId: number; parentId: number } | null>(null);
   const [huddle, setHuddle] = useState<ActiveHuddle | null>(null);
@@ -228,6 +229,8 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
                 <span><strong>{state.me.displayName}</strong><span className="muted"><span className="dot online" aria-hidden="true" /> Active</span></span>
               </div>
               <hr />
+              <button role="menuitem" onClick={() => { setYouOpen(false); setDialog("prefs"); }}>Preferences</button>
+              <hr />
               <button role="menuitem" onClick={() => { setYouOpen(false); void signOut(); }}>Sign out</button>
             </div>
           )}
@@ -342,6 +345,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
       {dialog === "browse" && (
         <ChannelBrowser joinedIds={new Set(state.conversations.keys())} onJoined={open} onClose={() => setDialog(null)} />
       )}
+      {dialog === "prefs" && <Preferences onClose={() => setDialog(null)} />}
       {dialog === "groups" && <GroupsDialog state={state} dispatch={dispatch} onClose={() => setDialog(null)} />}
       {dialog === "switch" && <QuickSwitcher state={state} onOpen={open} onClose={() => setDialog(null)} />}
       {dialog === "channel" && <NewChannel onCreated={open} onClose={() => setDialog(null)} />}
