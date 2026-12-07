@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App";
 import { installFakeApi, user } from "./fakeApi";
+import { signOut } from "./helpers";
 
 const unauth = { status: 401, json: { error: "Not signed in" } };
 afterEach(() => vi.unstubAllGlobals());
@@ -47,14 +48,14 @@ describe("sign-in", () => {
     render(<App />);
     const u = await fill("secret");
     await u.keyboard("{Enter}");
-    expect(await screen.findByText("Koushik Mallik")).toBeInTheDocument();
+    expect(await screen.findByRole("navigation", { name: "Conversations" })).toBeInTheDocument();
     expect(calls.find((c) => c.path === "/auth/login")?.body).toEqual({ email: "koushik.mallik@techomato.com", password: "secret" });
   });
 
   it("signs out back to the form", async () => {
     const calls = installFakeApi({ "GET /me": { json: user }, "POST /auth/logout": { status: 204 } });
     render(<App />);
-    await userEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+    await signOut();
     expect(await screen.findByLabelText("Email")).toBeInTheDocument();
     expect(calls.some((c) => c.method === "POST" && c.path === "/auth/logout")).toBe(true);
   });

@@ -48,7 +48,7 @@ test("thread reply, reaction and mention arrive live; search finds the reply", a
   await expect(ana.page.getByRole("complementary", { name: "Thread" }).getByText(`yes ${stamp}`)).toBeVisible();
 
   // search finds the reply
-  await ana.page.getByRole("button", { name: "Search", exact: true }).click();
+  await ana.page.getByRole("button", { name: "Search Techomato" }).click();
   await ana.page.getByLabel("Search messages").fill(stamp);
   await ana.page.getByLabel("Search messages").press("Enter");
   await expect(ana.page.getByRole("region", { name: "Search" }).getByText(`yes ${stamp}`)).toBeVisible();

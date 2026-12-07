@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { api, type User } from "../api";
 import ChannelBrowser from "../components/ChannelBrowser";
-import DetailsPanel from "../components/DetailsPanel";
+import DetailsPanel, { type DetailsTab } from "../components/DetailsPanel";
 import NewChannel from "../components/NewChannel";
 import NewDM from "../components/NewDM";
 import Composer from "../components/Composer";
@@ -14,10 +14,11 @@ import ListView, { type ListKind } from "../components/ListView";
 import ThreadPanel from "../components/ThreadPanel";
 import type { ActiveHuddle } from "../components/Huddle";
 import IncomingCall from "../components/IncomingCall";
-import Icon, { Avatar } from "../components/Icon";
+import Icon, { Avatar, type IconName } from "../components/Icon";
 
 const Huddle = lazy(() => import("../components/Huddle")); // LiveKit is large: load it with the first call
 import { connectLive } from "../live";
+import { playSound } from "../sounds";
 import { shouldNotify, shouldNotifyReply, showNotification } from "../notify";
 import { conversationLabel, initialState, reduce, type Conversation, type Group, type Me, type Message } from "../state";
 
@@ -31,7 +32,20 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   const [huddle, setHuddle] = useState<ActiveHuddle | null>(null);
   const [huddleOpen, setHuddleOpen] = useState(false);
   const [narrow, setNarrow] = useState(() => window.matchMedia?.(NARROW).matches ?? false);
-  const [showDetails, setShowDetails] = useState(false); // opened from the header, as in Slack
+  const [details, setDetails] = useState<DetailsTab | null>(null); // the channel details modal and its tab
+  const [youOpen, setYouOpen] = useState(false);
+  const youRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!youOpen) return;
+    const onDown = (e: MouseEvent) => !youRef.current?.contains(e.target as Node) && setYouOpen(false);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setYouOpen(false);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [youOpen]);
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<Message | null>(null);
@@ -59,6 +73,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
       const s = stateRef.current;
       const c = s.conversations.get(m.conversationId);
       if (!c || !check(s, m)) return;
+      playSound("message"); // same rule as the notification: the conversation's "Notify me about" setting
       showNotification(s, m, c.kind === "channel" ? `#${c.name}` : conversationLabel(c, s), () => openAt.current(c.id, m.parentId ?? undefined));
     };
     return connectLive(dispatch, () => stateRef.current, () => signedOutRef.current(), notifyIf(shouldNotify), notifyIf(shouldNotifyReply));
@@ -141,7 +156,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   }
   const current = state.currentId === null || !chatVisible || view ? undefined : state.conversations.get(state.currentId);
   const openThread = current && thread?.convId === current.id ? thread.parentId : null;
-  const side = huddle && huddleOpen ? "huddle" : openThread ? "thread" : current && showDetails ? "details" : null;
+  const side = huddle && huddleOpen ? "huddle" : openThread ? "thread" : null;
 
   const label = (id: number) => {
     const c = state.conversations.get(id);
@@ -174,18 +189,50 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   const huddleHere = current ? state.huddles.get(current.id) ?? [] : [];
   const declinedBy = huddle && state.declined?.conversationId === huddle.conversationId ? state.users.get(state.declined.userId)?.displayName : undefined;
   const inThisHuddle = !!current && huddle?.conversationId === current.id;
-  useEffect(() => setEditing(null), [current?.id]); // an edit belongs to one conversation
+  useEffect(() => {
+    setEditing(null); // an edit belongs to one conversation
+    setDetails(null);
+  }, [current?.id]);
+
+  const mentionCount = [...state.conversations.values()].reduce((n, c) => n + (c.archivedAt ? 0 : c.mentions ?? 0), 0);
+  const goHome = () => {
+    setView(null);
+    if (narrow) setChatOpen(false);
+  };
+  const railItem = (name: string, icon: IconName, active: boolean, onClick: () => void, badge = 0) => (
+    <button className={`rail-item${active ? " active" : ""}`} aria-current={active ? "page" : undefined} onClick={onClick}>
+      <span className="rail-icon"><Icon name={icon} size={20} />{badge > 0 && <span className="badge" aria-label={`${badge} mentions`}>{badge}</span>}</span>
+      <span className="rail-label">{name}</span>
+    </button>
+  );
 
   return (
     <div className={`workspace${chatOpen || (narrow && side === "huddle") ? " show-chat" : ""}${narrow && side ? " show-details" : ""}`}>
       <header className="topbar">
-        <button className="searchbox" onClick={() => showView("search")}><Icon name="search" size={16} /> Search Techomato</button>
-        <span className="me">
-          <Avatar id={state.me.id} name={state.me.displayName} size={26} />
-          <span className="me-name">{state.me.displayName}</span>
-          <button className="ghost" onClick={signOut}>Sign out</button>
-        </span>
+        <button className="searchbox" onClick={() => showView("search")}><Icon name="search" size={15} /> Search Techomato</button>
       </header>
+      <nav className="rail" aria-label="Workspace">
+        <span className="team-tile" aria-hidden="true">T</span>
+        {railItem("Home", "home", !view || view === "threads", goHome)}
+        {railItem("Activity", "bell", view === "mentions", () => showView("mentions"), mentionCount)}
+        {railItem("Later", "bookmark", view === "saved", () => showView("saved"))}
+        <div className="you" ref={youRef}>
+          <button className="you-btn" aria-label="You" aria-haspopup="menu" aria-expanded={youOpen} onClick={() => setYouOpen((v) => !v)}>
+            <Avatar id={state.me.id} name={state.me.displayName} size={36} />
+            <span className={`dot ${state.presence.get(state.me.id) ?? "online"}`} aria-hidden="true" />
+          </button>
+          {youOpen && (
+            <div className="menu you-menu" role="menu">
+              <div className="you-head">
+                <Avatar id={state.me.id} name={state.me.displayName} size={36} />
+                <span><strong>{state.me.displayName}</strong><span className="muted"><span className="dot online" aria-hidden="true" /> Active</span></span>
+              </div>
+              <hr />
+              <button role="menuitem" onClick={() => { setYouOpen(false); void signOut(); }}>Sign out</button>
+            </div>
+          )}
+        </div>
+      </nav>
       <Sidebar
         state={state}
         view={view}
@@ -197,11 +244,11 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
         onNewDM={() => setDialog("dm")}
       />
       <main className="pane">
-        {error && <p role="alert" className="error">{error}</p>}
-        {declinedBy && <p role="status" className="muted">{declinedBy} declined the call.</p>}
+        {error && <p role="alert" className="error banner">{error}</p>}
+        {declinedBy && <p role="status" className="muted banner">{declinedBy} declined the call.</p>}
         {loadError && (
-          <p className="error">
-            {loadError} <button onClick={load}>Retry</button>
+          <p className="error banner">
+            {loadError} <button className="secondary" onClick={load}>Retry</button>
           </p>
         )}
         {view ? (
@@ -213,35 +260,46 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
           <>
             <header className="convhead">
               <button className="icon-btn back" aria-label="Back" onClick={() => setChatOpen(false)}><Icon name="back" /></button>
-              <div className="title">
-                <h1>
-                  {current.kind === "channel" && <Icon name={current.isPrivate ? "lock" : "hash"} />}
-                  {current.kind === "channel" ? <span className="sr-only">#</span> : null}
-                  {current.kind === "channel" ? current.name : conversationLabel(current, state)}
-                </h1>
-                {current.topic && <span className="muted topic">{current.topic}</span>}
+              <h1>
+                <button className="channel-title" aria-haspopup="dialog" aria-label={current.kind === "channel" ? `#${current.name}` : conversationLabel(current, state)} onClick={() => setDetails("about")}>
+                  {current.kind === "channel" ? (
+                    <><Icon name={current.isPrivate ? "lock" : "hash"} size={18} /><span className="sr-only">#</span>{current.name}</>
+                  ) : (
+                    <><Avatar id={current.memberIds.find((id) => id !== state.me.id) ?? state.me.id} name={conversationLabel(current, state)} size={24} />{conversationLabel(current, state)}</>
+                  )}
+                  <Icon name="chevron" size={16} />
+                </button>
+              </h1>
+              <div className="head-tools">
+                <button className="members" aria-label={`${current.memberIds.length} members`} onClick={() => setDetails("members")}>
+                  <span className="faces" aria-hidden="true">
+                    {current.memberIds.slice(0, 3).map((id) => <Avatar key={id} id={id} name={state.users.get(id)?.displayName ?? "?"} size={24} />)}
+                  </span>
+                  <span aria-hidden="true">{current.memberIds.length}</span>
+                </button>
+                {state.me.features?.huddles && !current.archivedAt && (inThisHuddle ? (
+                  <button className="huddle-btn on" onClick={() => setHuddleOpen(true)}><Icon name="headphones" /> Show huddle</button>
+                ) : (
+                  <span className="huddle-group">
+                    <button className={`huddle-btn${huddleHere.length ? " live" : ""}`} onClick={() => void startHuddle(current.id, false)}>
+                      <Icon name="headphones" /> {huddleHere.length ? `Join huddle (${huddleHere.length})` : "Start huddle"}
+                    </button>
+                    {!huddleHere.length && (
+                      <button className="huddle-btn video" aria-label="Video call" title="Start a huddle with video" onClick={() => void startHuddle(current.id, true)}><Icon name="video" /></button>
+                    )}
+                  </span>
+                ))}
               </div>
-              <span className="members" title="Members">
-                <span className="faces" aria-hidden="true">
-                  {current.memberIds.slice(0, 3).map((id) => <Avatar key={id} id={id} name={state.users.get(id)?.displayName ?? "?"} size={22} />)}
-                </span>
-                <span className="muted">{current.memberIds.length} members</span>
-              </span>
-              {state.me.features?.huddles && !current.archivedAt && (inThisHuddle ? (
-                <button className="tool on" onClick={() => setHuddleOpen(true)}><Icon name="headphones" /> Show huddle</button>
-              ) : (
-                <>
-                  <button className={`tool${huddleHere.length ? " live" : ""}`} onClick={() => void startHuddle(current.id, false)}>
-                    <Icon name="headphones" /> {huddleHere.length ? `Join huddle (${huddleHere.length})` : "Start huddle"}
-                  </button>
-                  {!huddleHere.length && <button className="tool" onClick={() => void startHuddle(current.id, true)}><Icon name="video" /> Video call</button>}
-                </>
-              ))}
-              <button className="icon-btn" aria-label="Details" aria-expanded={showDetails} onClick={() => setShowDetails((v) => !v)}><Icon name="info" /></button>
+              {current.topic && <p className="topic">{current.topic}</p>}
             </header>
+            <div className="conv-tabs">
+              <button className="conv-tab active" aria-current="page"><Icon name="message" size={16} /> Messages</button>
+              <button className="conv-tab" aria-haspopup="dialog" onClick={() => setDetails("pins")}><Icon name="pin" size={16} /> Pins</button>
+              {state.me.features?.files && <button className="conv-tab" aria-haspopup="dialog" onClick={() => setDetails("files")}><Icon name="file" size={16} /> Files</button>}
+            </div>
             <MessageList key={current.id} state={state} conv={current} dispatch={dispatch} onEdit={setEditing} onReply={(m) => setThread({ convId: current.id, parentId: m.id })} />
-            <TypingIndicator state={state} conversationId={current.id} />
             <Composer key={`c${current.id}`} state={state} conv={current} dispatch={dispatch} editing={editing?.conversationId === current.id ? editing : null} onEdit={setEditing} />
+            <TypingIndicator state={state} conversationId={current.id} />
           </>
         ) : (
           !loadError && <p className="muted empty">Select a conversation.</p>
@@ -270,14 +328,15 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
       {side === "thread" && current && (
         <ThreadPanel key={openThread} state={state} conv={current} parentId={openThread!} dispatch={dispatch} onClose={() => setThread(null)} />
       )}
-      {side === "details" && current && (
+      {details && current && (
         <DetailsPanel
           key={current.id}
           state={state}
           conv={current}
+          tab={details}
           onUpdated={(conversation) => dispatch({ type: "conversation", conversation })}
-          onGone={(id) => dispatch({ type: "conversation/removed", id })}
-          onBack={narrow ? () => setShowDetails(false) : undefined}
+          onGone={(id) => { setDetails(null); dispatch({ type: "conversation/removed", id }); }}
+          onClose={() => setDetails(null)}
         />
       )}
       {dialog === "browse" && (

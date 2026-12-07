@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import App from "../src/App";
 import { api, ApiError } from "../src/api";
 import { installFakeApi, user } from "./fakeApi";
+import { signOut } from "./helpers";
 
 afterEach(() => vi.unstubAllGlobals());
 const down = () => {
@@ -16,7 +17,7 @@ it("shows an error with Try again when /me fails, and retries", async () => {
   render(<App />);
   expect(await screen.findByRole("alert")).toHaveTextContent("Boom");
   await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-  expect(await screen.findByText("Koushik Mallik")).toBeInTheDocument();
+  expect(await screen.findByRole("navigation", { name: "Conversations" })).toBeInTheDocument();
   expect(calls.filter((c) => c.path === "/me")).toHaveLength(2);
 });
 
@@ -45,7 +46,7 @@ it("sign-in shows the unavailable text on network failure", async () => {
 it("shows an error when sign out fails and stays signed in", async () => {
   installFakeApi({ "GET /me": { json: user }, "POST /auth/logout": { status: 500, json: { error: "Could not sign out" } } });
   render(<App />);
-  await userEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+  await signOut();
   expect(await screen.findByRole("alert")).toHaveTextContent("Could not sign out");
-  expect(screen.getByText("Koushik Mallik")).toBeInTheDocument();
+  expect(screen.getByRole("navigation", { name: "Conversations" })).toBeInTheDocument();
 });

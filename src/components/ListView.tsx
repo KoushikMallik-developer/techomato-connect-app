@@ -4,7 +4,13 @@ import { conversationLabel, type Action, type Conversation, type Message, type S
 import MessageItem from "./MessageItem";
 
 export type ListKind = "threads" | "mentions" | "saved" | "search";
-const TITLES: Record<ListKind, string> = { threads: "Threads", mentions: "Mentions", saved: "Saved", search: "Search" };
+const TITLES: Record<ListKind, string> = { threads: "Threads", mentions: "Activity", saved: "Later", search: "Search" };
+const EMPTY: Record<ListKind, string> = {
+  threads: "Threads you follow show up here.",
+  mentions: "When someone mentions you, you'll see it here.",
+  saved: "Save messages from their toolbar to come back to them later.",
+  search: "",
+};
 type Entry = { message: Message; unread?: number };
 
 /** Messages from many conversations: followed threads, mentions of me, saved items or search results. */
@@ -58,9 +64,9 @@ export default function ListView({ state, kind, dispatch, onOpen, onJoined, init
 
   return (
     <section className="listview" aria-label={TITLES[kind]}>
-      <header className="convhead"><h1>{TITLES[kind]}</h1></header>
+      <header className="convhead list-head"><h1>{TITLES[kind]}</h1>{kind === "mentions" && <span className="pill-tab">Mentions</span>}</header>
       {kind === "search" && (
-        <form className="row search" onSubmit={submit} role="search">
+        <form className="search" onSubmit={submit} role="search">
           <input aria-label="Search messages" autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Words, in:#channel, from:@name, before:2026-12-31, has:file" />
           <button type="submit">Search</button>
         </form>
@@ -68,14 +74,14 @@ export default function ListView({ state, kind, dispatch, onOpen, onJoined, init
       {error && <p role="alert" className="error">{error} <button onClick={() => void fetchList(query)}>Retry</button></p>}
       <div className="messages">
         {entries === null && <p className="muted">Loading…</p>}
-        {entries?.length === 0 && <p className="muted">{kind === "search" ? (query.trim() ? "No messages match." : "Type what you're looking for.") : "Nothing here yet."}</p>}
+        {entries?.length === 0 && <p className="muted">{kind === "search" ? (query.trim() ? "No messages match." : "Type what you're looking for.") : EMPTY[kind]}</p>}
         {entries?.map(({ message: m, unread }) => {
           const c = state.conversations.get(m.conversationId);
           const where = c ? (c.kind === "channel" ? `#${c.name}` : conversationLabel(c, state)) : "a channel you're not in";
           return (
             <div key={m.id} className="entry">
               <MessageItem state={state} m={m} conv={c} dispatch={dispatch} context={where} />
-              <div className="row">
+              <div className="entry-foot">
                 {unread ? <span className="badge">{unread} new {unread === 1 ? "reply" : "replies"}</span> : <span />}
                 {c ? (
                   <button className="secondary" onClick={() => onOpen(c.id, m.parentId ?? (kind === "threads" ? m.id : undefined))}>

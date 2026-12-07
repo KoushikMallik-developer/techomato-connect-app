@@ -5,6 +5,8 @@ import {
 } from "@livekit/components-react";
 import { Track } from "livekit-client";
 import { api } from "../api";
+import Icon from "./Icon";
+import { playSound } from "../sounds";
 
 export type ActiveHuddle = { conversationId: number; url: string; token: string; video: boolean };
 const MAX_TILES = 16;
@@ -23,13 +25,35 @@ function Tile({ t, big = false }: { t: TrackReferenceOrPlaceholder; big?: boolea
   );
 }
 
+/** The microphone button; muting and unmuting make a short sound, as in Slack. */
+function MicToggle() {
+  return (
+    <TrackToggle source={Track.Source.Microphone} className="round-btn" title="Microphone"
+      onChange={(on, byUser) => byUser && playSound(on ? "unmute" : "mute")}>
+      <span className="sr-only">Microphone</span>
+    </TrackToggle>
+  );
+}
+
+/** Plays the join or leave sound when someone else comes or goes. */
+function PeopleSounds() {
+  const count = useParticipants().length;
+  const before = useRef(count);
+  useEffect(() => {
+    if (count > before.current) playSound("join");
+    else if (count < before.current) playSound("leave");
+    before.current = count;
+  }, [count]);
+  return null;
+}
+
 function Controls({ onLeave }: { onLeave: () => void }) {
   return (
     <div className="huddle-controls" role="toolbar" aria-label="Huddle controls">
-      <TrackToggle source={Track.Source.Microphone} showIcon={false}>Microphone</TrackToggle>
-      <TrackToggle source={Track.Source.Camera} showIcon={false}>Camera</TrackToggle>
-      {"getDisplayMedia" in (navigator.mediaDevices ?? {}) && <TrackToggle source={Track.Source.ScreenShare} showIcon={false}>Share screen</TrackToggle>}
-      <button className="danger" onClick={onLeave}>Leave</button>
+      <MicToggle />
+      <TrackToggle source={Track.Source.Camera} className="round-btn" title="Camera"><span className="sr-only">Camera</span></TrackToggle>
+      {"getDisplayMedia" in (navigator.mediaDevices ?? {}) && <TrackToggle source={Track.Source.ScreenShare} className="round-btn" title="Share screen"><span className="sr-only">Share screen</span></TrackToggle>}
+      <button className="leave-btn" onClick={onLeave}><Icon name="headphones" size={16} /> Leave</button>
     </div>
   );
 }
@@ -40,9 +64,9 @@ function Stage({ title, onLeave, onMinimize }: { title: string; onLeave: () => v
   const cams = tracks.filter((t) => t.source === Track.Source.Camera).slice(0, MAX_TILES);
   return (
     <aside className="details huddle" aria-label="Huddle">
-      <header className="row">
-        <h2>Huddle <span className="muted">{title}</span></h2>
-        <button className="secondary" onClick={onMinimize}>Minimize</button>
+      <header className="panel-head">
+        <h2><Icon name="headphones" size={18} /> Huddle <span className="muted">{title}</span></h2>
+        <button className="icon-btn" onClick={onMinimize} aria-label="Minimize" title="Minimize"><Icon name="chevron" size={20} /></button>
       </header>
       {screens.length > 0 && <div className="screens">{screens.map((t) => <Tile key={`${t.participant.identity}-s`} t={t} big />)}</div>}
       <div className="tiles">{cams.map((t) => <Tile key={t.participant.identity} t={t} />)}</div>
@@ -60,10 +84,17 @@ function Dock({ title, onLeave, onOpen }: { title: string; onLeave: () => void; 
   const people = useParticipants();
   return (
     <div className="huddle-dock" role="region" aria-label="Huddle">
-      <span>Huddle in {title} · {people.length} {people.length === 1 ? "person" : "people"}</span>
-      <TrackToggle source={Track.Source.Microphone} showIcon={false}>Microphone</TrackToggle>
-      <button className="secondary" onClick={onOpen}>Open</button>
-      <button className="danger" onClick={onLeave}>Leave</button>
+      <div className="dock-head">
+        <Icon name="headphones" size={16} />
+        <span className="dock-title">{title}</span>
+        <span className="dock-count">{people.length} {people.length === 1 ? "person" : "people"}</span>
+      </div>
+      <div className="dock-tools">
+        <MicToggle />
+        <TrackToggle source={Track.Source.Camera} className="round-btn" title="Camera"><span className="sr-only">Camera</span></TrackToggle>
+        <button className="round-btn" onClick={onOpen} aria-label="Open" title="Open the huddle"><Icon name="expand" size={16} /></button>
+        <button className="leave-btn" onClick={onLeave}>Leave</button>
+      </div>
     </div>
   );
 }
@@ -87,12 +118,14 @@ export default function Huddle({ active, title, expanded, onExpand, onMinimize, 
   const leave = () => {
     if (left.current) return; // the disconnect that follows our own Leave must not leave twice
     left.current = true;
+    playSound("leave");
     onLeave();
   };
   return (
-    <LiveKitRoom serverUrl={active.url} token={active.token} connect audio video={active.video} onDisconnected={leave}
+    <LiveKitRoom serverUrl={active.url} token={active.token} connect audio video={active.video} onConnected={() => playSound("join")} onDisconnected={leave}
       onError={(e) => { onError(`The call could not connect: ${e.message}`); leave(); }} style={{ display: "contents" }}>
       <RoomAudioRenderer />
+      <PeopleSounds />
       {expanded ? <Stage title={title} onLeave={leave} onMinimize={onMinimize} /> : <Dock title={title} onLeave={leave} onOpen={onExpand} />}
     </LiveKitRoom>
   );

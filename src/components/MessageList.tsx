@@ -82,7 +82,7 @@ export default function MessageList({ state, conv, dispatch, onEdit, onReply }: 
         if (showNew) marked = true;
         return (
           <Fragment key={m.clientId ?? m.id}>
-            {newDay && <div className="day" role="separator">{new Date(m.createdAt).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</div>}
+            {newDay && <div className="day" role="separator"><span>{new Date(m.createdAt).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</span></div>}
             {showNew && <div className="newline" role="separator">New messages</div>}
             <MessageItem state={state} m={m} conv={conv} dispatch={dispatch} grouped={grouped} onEdit={onEdit} onReply={onReply} />
           </Fragment>
