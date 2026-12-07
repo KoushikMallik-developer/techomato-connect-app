@@ -1,5 +1,5 @@
 import { api, ApiError } from "./api";
-import type { Action, Conversation, Message, State } from "./state";
+import type { Action, Conversation, Group, Message, State } from "./state";
 
 const PAGE = 100;
 export const TYPING_MS = 5000;
@@ -17,7 +17,19 @@ export function sendTyping(conversationId: number) {
 
 const wsUrl = () => new URL("/ws", import.meta.env.VITE_API_URL || location.origin).href.replace(/^http/, "ws");
 
-export function connectLive(dispatch: (a: Action) => void, getState: () => State, onSignedOut: () => void): () => void {
+/** A 404 means I can no longer see it (left, removed): skip it rather than fail the whole catch-up. */
+const gone = (e: unknown): null => {
+  if (e instanceof ApiError && e.status === 404) return null;
+  throw e;
+};
+
+export function connectLive(
+  dispatch: (a: Action) => void,
+  getState: () => State,
+  onSignedOut: () => void,
+  onNewMessage: (m: Message) => void = () => {}, // a message from someone else arrived live (for notifications)
+  onThreadReply: (m: Message) => void = () => {}, // a reply in a thread I follow
+): () => void {
   let ws: WebSocket | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let attempt = 0;
@@ -41,17 +53,32 @@ export function connectLive(dispatch: (a: Action) => void, getState: () => State
       // Nothing confirmed held: take the latest page instead of the whole history.
       let after = top;
       for (;;) {
-        const page = await api<Message[]>("GET", `/conversations/${id}/messages?${top ? `after=${after}&` : ""}limit=${PAGE}`);
+        const page = await api<Message[]>("GET", `/conversations/${id}/messages?${top ? `after=${after}&` : ""}limit=${PAGE}`).catch(gone);
         if (closed) return;
+        if (!page) break; // I left it meanwhile: the conversation list below drops it
         dispatch({ type: "messages", conversationId: id, messages: page });
         after = page.reduce((n, m) => Math.max(n, m.id), after);
         mark.set(id, after);
         if (!top || page.length < PAGE) break;
       }
     }
-    const conversations = await api<Conversation[]>("GET", "/conversations");
+    // Open threads: replies that arrived while away.
+    for (const [parentId, t] of [...getState().threads]) {
+      const after = t.replies.reduce((n, m) => Math.max(n, m.id), 0);
+      const [parent, replies] = await Promise.all([
+        api<Message>("GET", `/messages/${parentId}`).catch(gone),
+        api<Message[]>("GET", `/messages/${parentId}/replies${after ? `?after=${after}` : ""}`).catch(gone),
+      ]);
+      if (closed) return;
+      if (parent && replies) dispatch({ type: "thread", parent, replies });
+    }
+    const [conversations, groups] = await Promise.all([api<Conversation[]>("GET", "/conversations"), api<Group[]>("GET", "/groups").catch(() => null)]); // groups only name mentions: not worth a reconnect
     if (closed) return;
     dispatch({ type: "loaded", conversations });
+    if (groups) dispatch({ type: "groups", groups });
+    const huddles = await api<{ conversationId: number; userIds: number[] }[]>("GET", "/huddles").catch(() => null);
+    if (closed) return;
+    if (huddles) dispatch({ type: "huddles", list: huddles });
     if (me === run) synced = true;
   }
 
@@ -59,9 +86,38 @@ export function connectLive(dispatch: (a: Action) => void, getState: () => State
     switch (e.type) {
       case "message.created":
       case "message.updated":
-      case "message.deleted":
-        if (synced && getState().messages.has(e.message.conversationId)) mark.set(e.message.conversationId, Math.max(mark.get(e.message.conversationId) ?? 0, e.message.id));
-        return dispatch({ type: "message/new", message: e.message });
+      case "message.deleted": {
+        const m: Message = e.message;
+        const inList = !m.parentId || m.alsoInChannel;
+        if (inList && synced && getState().messages.has(m.conversationId)) mark.set(m.conversationId, Math.max(mark.get(m.conversationId) ?? 0, m.id));
+        if (e.type === "message.created" && m.userId !== getState().me.id) onNewMessage(m);
+        return dispatch({ type: "message/new", message: m });
+      }
+      case "thread.updated":
+        return dispatch({ type: "message/patch", message: e.message });
+      case "reaction.added":
+      case "reaction.removed":
+        return dispatch({ type: "reaction", messageId: e.messageId, emoji: e.emoji, userId: e.userId, added: e.type === "reaction.added" });
+      case "pin.added":
+      case "pin.removed":
+        return dispatch({ type: "pins" });
+      case "group.updated":
+        return dispatch({ type: "group", group: e.group });
+      case "group.deleted":
+        return dispatch({ type: "group/removed", id: e.id });
+      case "mention":
+        return dispatch({ type: "mention", conversationId: e.message.conversationId });
+      case "prefs":
+        return dispatch({ type: "prefs", conversationId: e.conversationId, notify: e.notify, muted: e.muted });
+      case "huddle.updated":
+        return dispatch({ type: "huddle", conversationId: e.conversationId, userIds: e.userIds });
+      case "huddle.ring":
+        return dispatch({ type: "ring", conversationId: e.conversationId, fromUserId: e.fromUserId });
+      case "huddle.declined":
+        return dispatch({ type: "declined", conversationId: e.conversationId, userId: e.userId });
+      case "thread.reply":
+        dispatch({ type: "threadsUnread" });
+        return onThreadReply(e.message);
       case "conversation.created":
       case "conversation.updated":
         return dispatch({ type: "conversation", conversation: e.conversation });

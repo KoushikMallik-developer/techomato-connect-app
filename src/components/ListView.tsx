@@ -1,0 +1,103 @@
+import { useCallback, useEffect, useState, type Dispatch, type FormEvent } from "react";
+import { api } from "../api";
+import { conversationLabel, type Action, type Conversation, type Message, type State } from "../state";
+import MessageItem from "./MessageItem";
+
+export type ListKind = "threads" | "mentions" | "saved" | "search";
+const TITLES: Record<ListKind, string> = { threads: "Threads", mentions: "Mentions", saved: "Saved", search: "Search" };
+type Entry = { message: Message; unread?: number };
+
+/** Messages from many conversations: followed threads, mentions of me, saved items or search results. */
+export default function ListView({ state, kind, dispatch, onOpen, onJoined, initialQuery = "" }: {
+  state: State;
+  kind: ListKind;
+  dispatch: Dispatch<Action>;
+  onOpen: (conversationId: number, threadId?: number) => void;
+  onJoined: (c: Conversation) => void;
+  initialQuery?: string;
+}) {
+  const [entries, setEntries] = useState<Entry[] | null>(null);
+  const [error, setError] = useState("");
+  const [query, setQuery] = useState(initialQuery);
+  const [more, setMore] = useState(false);
+
+  const fetchList = useCallback(async (q: string, before?: number) => {
+    setError("");
+    try {
+      let list: Entry[];
+      if (kind === "threads") list = await api<Entry[]>("GET", "/threads");
+      else if (kind === "search") {
+        if (!q.trim()) return setEntries([]);
+        list = (await api<{ messages: Message[] }>("GET", `/search?q=${encodeURIComponent(q)}${before ? `&before=${before}` : ""}`)).messages.map((message) => ({ message }));
+        setMore(list.length === 20);
+      } else list = (await api<Message[]>("GET", kind === "mentions" ? "/mentions" : "/saved")).map((message) => ({ message }));
+      setEntries((old) => (before && old ? [...old, ...list] : list));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not load");
+    }
+  }, [kind]);
+
+  useEffect(() => {
+    setEntries(null);
+    if (kind !== "search" || initialQuery) void fetchList(initialQuery);
+    else setEntries([]);
+    if (kind === "threads") dispatch({ type: "threadsSeen" });
+  }, [kind, initialQuery, fetchList, dispatch]);
+
+  const join = async (conversationId: number) => {
+    try {
+      onJoined(await api<Conversation>("POST", `/channels/${conversationId}/join`));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not join");
+    }
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void fetchList(query);
+  };
+
+  return (
+    <section className="listview" aria-label={TITLES[kind]}>
+      <header className="convhead"><h1>{TITLES[kind]}</h1></header>
+      {kind === "search" && (
+        <form className="row search" onSubmit={submit} role="search">
+          <input aria-label="Search messages" autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Words, in:#channel, from:@name, before:2026-12-31, has:file" />
+          <button type="submit">Search</button>
+        </form>
+      )}
+      {error && <p role="alert" className="error">{error} <button onClick={() => void fetchList(query)}>Retry</button></p>}
+      <div className="messages">
+        {entries === null && <p className="muted">Loading…</p>}
+        {entries?.length === 0 && <p className="muted">{kind === "search" ? (query.trim() ? "No messages match." : "Type what you're looking for.") : "Nothing here yet."}</p>}
+        {entries?.map(({ message: m, unread }) => {
+          const c = state.conversations.get(m.conversationId);
+          const where = c ? (c.kind === "channel" ? `#${c.name}` : conversationLabel(c, state)) : "a channel you're not in";
+          return (
+            <div key={m.id} className="entry">
+              <MessageItem state={state} m={m} conv={c} dispatch={dispatch} context={where} />
+              <div className="row">
+                {unread ? <span className="badge">{unread} new {unread === 1 ? "reply" : "replies"}</span> : <span />}
+                {c ? (
+                  <button className="secondary" onClick={() => onOpen(c.id, m.parentId ?? (kind === "threads" ? m.id : undefined))}>
+                    {kind === "threads" || m.parentId ? "Open thread" : "Open"}
+                  </button>
+                ) : (
+                  <button className="secondary" onClick={() => void join(m.conversationId)}>Join channel</button>
+                )}
+                {kind === "saved" && (
+                  <button className="secondary" onClick={async () => {
+                    await api("DELETE", `/saved/${m.id}`).catch(() => {});
+                    setEntries((l) => l?.filter((x) => x.message.id !== m.id) ?? null);
+                  }}>Remove</button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+        {kind === "search" && more && entries?.length ? (
+          <button className="secondary" onClick={() => void fetchList(query, entries[entries.length - 1].message.id)}>More results</button>
+        ) : null}
+      </div>
+    </section>
+  );
+}

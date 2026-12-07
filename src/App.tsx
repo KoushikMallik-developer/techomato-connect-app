@@ -28,6 +28,6 @@ export default function App() {
       </main>
     );
   if (user === undefined) return <p className="center">Loading…</p>;
-  if (user === null) return <SignIn onSignedIn={setUser} />;
+  if (user === null) return <SignIn onSignedIn={load} />; // /me adds isAdmin and features the sign-in reply lacks
   return <Workspace user={user} onSignedOut={() => setUser(null)} />;
 }

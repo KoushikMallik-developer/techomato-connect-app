@@ -91,6 +91,8 @@ it("opens wss /ws, pages catch-up from the highest confirmed id and refetches co
     "https://api.example.com/conversations/5/messages?after=10&limit=100",
     "https://api.example.com/conversations/5/messages?after=110&limit=100",
     "https://api.example.com/conversations",
+    "https://api.example.com/groups",
+    "https://api.example.com/huddles",
   ]);
   expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "loaded", conversations: [conv(5)] }));
   vi.unstubAllEnvs();
@@ -302,4 +304,22 @@ it("a live message.created before the POST response leaves one confirmed entry a
   const list = s.messages.get(5)!;
   expect(ids(list)).toEqual([1, 2]);
   expect(list.some((m) => m.pending)).toBe(false);
+});
+
+it("catch-up skips a thread or conversation I can no longer see instead of reconnecting forever", async () => {
+  const parent = msg(3);
+  const state: State = { ...initialState(user), messages: new Map([[5, [msg(3)]], [6, [msg(4, { conversationId: 6 })]]]), threads: new Map([[3, { parent, replies: [] }]]) };
+  installFakeApi({
+    "GET /conversations/5/messages": { json: [] },
+    "GET /conversations/6/messages": { status: 404, json: { error: "Not found" } },
+    "GET /messages/3": { status: 404, json: { error: "Not found" } },
+    "GET /messages/3/replies": { status: 404, json: { error: "Not found" } },
+    "GET /conversations": { json: [conv(5)] },
+  });
+  const dispatch = vi.fn();
+  stops.push(connectLive(dispatch, () => state, () => {}));
+  last().open();
+  await flush();
+  expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "loaded" }));
+  expect(FakeSocket.all).toHaveLength(1); // no close-and-reconnect
 });
