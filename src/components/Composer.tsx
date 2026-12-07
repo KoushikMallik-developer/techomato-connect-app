@@ -5,6 +5,7 @@ import { mentionText } from "../markdown";
 import { namesFor } from "../notify";
 import { conversationLabel, type Action, type Conversation, type Message, type State } from "../state";
 import { formatSize, uploadFile, type FileInfo } from "../upload";
+import Icon from "./Icon";
 
 // Used by the composer and by Retry; a retry passes the same clientId so the server de-duplicates.
 export async function sendMessage(dispatch: Dispatch<Action>, conv: Conversation, message: Message) {
@@ -221,7 +222,8 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
           ))}
         </ul>
       )}
-      <textarea ref={box} onPaste={(e) => {
+      <div className="composer-box">
+      <textarea ref={box} placeholder={editing ? "Edit message" : `Message ${label}`} onPaste={(e) => {
         if (canAttach && e.clipboardData.files.length) {
           e.preventDefault();
           addFiles([...e.clipboardData.files]);
@@ -235,9 +237,10 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
           setSel(0);
           if (e.target.value && !editing && !parentId) sendTyping(conv.id);
         }} onKeyDown={onKeyDown} />
+      <div className="composer-tools">
       {canAttach && (
         <>
-          <button type="button" className="secondary" onClick={() => picker.current?.click()}>Attach files</button>
+          <button type="button" className="icon-btn round" aria-label="Attach files" title="Attach files" onClick={() => picker.current?.click()}><Icon name="plus" /></button>
           <input ref={picker} type="file" multiple hidden aria-label="Choose files to attach" onChange={(e) => {
             addFiles([...(e.target.files ?? [])]);
             e.target.value = "";
@@ -249,6 +252,10 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
           <input type="checkbox" checked={alsoInChannel} onChange={(e) => setAlsoInChannel(e.target.checked)} /> Also send to #{conv.name}
         </label>
       )}
+      <button type="button" className="send" aria-label={editing ? "Save edit" : "Send"} title={editing ? "Save (Enter)" : "Send (Enter)"}
+        disabled={!text.trim() && !uploads.length} onClick={() => void submit()}><Icon name="send" size={16} /></button>
+      </div>
+      </div>
     </div>
   );
 }

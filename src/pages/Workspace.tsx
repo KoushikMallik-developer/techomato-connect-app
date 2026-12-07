@@ -14,6 +14,7 @@ import ListView, { type ListKind } from "../components/ListView";
 import ThreadPanel from "../components/ThreadPanel";
 import type { ActiveHuddle } from "../components/Huddle";
 import IncomingCall from "../components/IncomingCall";
+import Icon, { Avatar } from "../components/Icon";
 
 const Huddle = lazy(() => import("../components/Huddle")); // LiveKit is large: load it with the first call
 import { connectLive } from "../live";
@@ -30,7 +31,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   const [huddle, setHuddle] = useState<ActiveHuddle | null>(null);
   const [huddleOpen, setHuddleOpen] = useState(false);
   const [narrow, setNarrow] = useState(() => window.matchMedia?.(NARROW).matches ?? false);
-  const [showDetails, setShowDetails] = useState(!narrow);
+  const [showDetails, setShowDetails] = useState(false); // opened from the header, as in Slack
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<Message | null>(null);
@@ -177,6 +178,14 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
 
   return (
     <div className={`workspace${chatOpen || (narrow && side === "huddle") ? " show-chat" : ""}${narrow && side ? " show-details" : ""}`}>
+      <header className="topbar">
+        <button className="searchbox" onClick={() => showView("search")}><Icon name="search" size={16} /> Search Techomato</button>
+        <span className="me">
+          <Avatar id={state.me.id} name={state.me.displayName} size={26} />
+          <span className="me-name">{state.me.displayName}</span>
+          <button className="ghost" onClick={signOut}>Sign out</button>
+        </span>
+      </header>
       <Sidebar
         state={state}
         view={view}
@@ -186,7 +195,6 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
         onBrowse={() => setDialog("browse")}
         onNewChannel={() => setDialog("channel")}
         onNewDM={() => setDialog("dm")}
-        onSignOut={signOut}
       />
       <main className="pane">
         {error && <p role="alert" className="error">{error}</p>}
@@ -204,28 +212,39 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
         ) : current ? (
           <>
             <header className="convhead">
-              <button className="secondary back" onClick={() => setChatOpen(false)}>Back</button>
-              <h1>{current.kind === "channel" ? `#${current.name}` : conversationLabel(current, state)}</h1>
-              {current.topic && <span className="muted">{current.topic}</span>}
-              <span className="muted">{current.memberIds.length} members</span>
+              <button className="icon-btn back" aria-label="Back" onClick={() => setChatOpen(false)}><Icon name="back" /></button>
+              <div className="title">
+                <h1>
+                  {current.kind === "channel" && <Icon name={current.isPrivate ? "lock" : "hash"} />}
+                  {current.kind === "channel" ? <span className="sr-only">#</span> : null}
+                  {current.kind === "channel" ? current.name : conversationLabel(current, state)}
+                </h1>
+                {current.topic && <span className="muted topic">{current.topic}</span>}
+              </div>
+              <span className="members" title="Members">
+                <span className="faces" aria-hidden="true">
+                  {current.memberIds.slice(0, 3).map((id) => <Avatar key={id} id={id} name={state.users.get(id)?.displayName ?? "?"} size={22} />)}
+                </span>
+                <span className="muted">{current.memberIds.length} members</span>
+              </span>
               {state.me.features?.huddles && !current.archivedAt && (inThisHuddle ? (
-                <button className="secondary" onClick={() => setHuddleOpen(true)}>Show huddle</button>
+                <button className="tool on" onClick={() => setHuddleOpen(true)}><Icon name="headphones" /> Show huddle</button>
               ) : (
                 <>
-                  <button className="secondary" onClick={() => void startHuddle(current.id, false)}>
-                    {huddleHere.length ? `Join huddle (${huddleHere.length})` : "Start huddle"}
+                  <button className={`tool${huddleHere.length ? " live" : ""}`} onClick={() => void startHuddle(current.id, false)}>
+                    <Icon name="headphones" /> {huddleHere.length ? `Join huddle (${huddleHere.length})` : "Start huddle"}
                   </button>
-                  {!huddleHere.length && <button className="secondary" onClick={() => void startHuddle(current.id, true)}>Video call</button>}
+                  {!huddleHere.length && <button className="tool" onClick={() => void startHuddle(current.id, true)}><Icon name="video" /> Video call</button>}
                 </>
               ))}
-              <button className="secondary" aria-expanded={showDetails} onClick={() => setShowDetails((v) => !v)}>Details</button>
+              <button className="icon-btn" aria-label="Details" aria-expanded={showDetails} onClick={() => setShowDetails((v) => !v)}><Icon name="info" /></button>
             </header>
             <MessageList key={current.id} state={state} conv={current} dispatch={dispatch} onEdit={setEditing} onReply={(m) => setThread({ convId: current.id, parentId: m.id })} />
             <TypingIndicator state={state} conversationId={current.id} />
             <Composer key={`c${current.id}`} state={state} conv={current} dispatch={dispatch} editing={editing?.conversationId === current.id ? editing : null} onEdit={setEditing} />
           </>
         ) : (
-          !loadError && <p className="muted">Select a conversation.</p>
+          !loadError && <p className="muted empty">Select a conversation.</p>
         )}
       </main>
       {huddle && (
