@@ -50,9 +50,18 @@ export default function DetailsPanel({ state, conv, tab: firstTab = "about", onU
     <Dialog wide onClose={onClose} label={isChannel ? `#${conv.name}` : conversationLabel(conv, state)} title={
       <>{isChannel && <Icon name={conv.isPrivate ? "lock" : "hash"} size={20} />}{isChannel ? conv.name : conversationLabel(conv, state)}</>
     }>
-      <div className="tabs" role="tablist" aria-label="Details">
+      <div className="tabs" role="tablist" aria-label="Details" onKeyDown={(e) => {
+        // ←/→/Home/End move between tabs; only the selected tab is in the Tab order.
+        const at = tabs.indexOf(tab);
+        const next = e.key === "ArrowRight" ? at + 1 : e.key === "ArrowLeft" ? at - 1 : e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 : null;
+        if (next === null) return;
+        e.preventDefault();
+        const t = tabs[(next + tabs.length) % tabs.length];
+        setTab(t);
+        document.getElementById(`tab-${t}`)?.focus();
+      }}>
         {tabs.map((t) => (
-          <button key={t} role="tab" id={`tab-${t}`} aria-selected={tab === t} aria-controls="details-panel" className="tab" onClick={() => setTab(t)}>
+          <button key={t} role="tab" id={`tab-${t}`} aria-selected={tab === t} tabIndex={tab === t ? 0 : -1} aria-controls="details-panel" className="tab" onClick={() => setTab(t)}>
             {TAB_NAMES[t]}{t === "members" ? ` ${conv.memberIds.length}` : t === "pins" && pins.length ? ` ${pins.length}` : ""}
           </button>
         ))}

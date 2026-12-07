@@ -4,6 +4,7 @@ import { conversationLabel, type Action, type Conversation, type Message, type S
 import Composer from "./Composer";
 import MessageItem from "./MessageItem";
 import Icon from "./Icon";
+import { onMessagesKeyDown } from "../a11y";
 
 /** The side panel for one thread: the parent, its replies and a reply box. */
 export default function ThreadPanel({ state, conv, parentId, dispatch, onClose }: {
@@ -59,7 +60,7 @@ export default function ThreadPanel({ state, conv, parentId, dispatch, onClose }
         <button className="icon-btn" onClick={onClose} aria-label="Close thread" title="Close"><Icon name="close" size={20} /></button>
       </header>
       {error && <p role="alert" className="error">{error} <button onClick={() => void load()}>Retry</button></p>}
-      <div className="messages" role="log" aria-label="Thread replies" ref={box}>
+      <div className="messages" role="log" aria-label="Thread replies" ref={box} tabIndex={0} onKeyDown={onMessagesKeyDown}>
         {thread && <MessageItem state={state} m={thread.parent} conv={conv} dispatch={dispatch} inThread />}
         {thread && <div className="reply-count" role="separator">{thread.replies.length} {thread.replies.length === 1 ? "reply" : "replies"}</div>}
         {thread?.replies.map((m) => <MessageItem key={m.id} state={state} m={m} conv={conv} dispatch={dispatch} onEdit={setEditing} inThread />)}

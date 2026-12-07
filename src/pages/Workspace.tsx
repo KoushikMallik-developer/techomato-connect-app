@@ -20,6 +20,7 @@ import Icon, { Avatar, type IconName } from "../components/Icon";
 const Huddle = lazy(() => import("../components/Huddle")); // LiveKit is large: load it with the first call
 import { connectLive } from "../live";
 import { playSound } from "../sounds";
+import { useMenu } from "../a11y";
 import { shouldNotify, shouldNotifyReply, showNotification } from "../notify";
 import { conversationLabel, initialState, reduce, type Conversation, type Group, type Me, type Message } from "../state";
 
@@ -36,17 +37,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   const [details, setDetails] = useState<DetailsTab | null>(null); // the channel details modal and its tab
   const [youOpen, setYouOpen] = useState(false);
   const youRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!youOpen) return;
-    const onDown = (e: MouseEvent) => !youRef.current?.contains(e.target as Node) && setYouOpen(false);
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setYouOpen(false);
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [youOpen]);
+  useMenu(youRef, youOpen, () => setYouOpen(false));
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<Message | null>(null);

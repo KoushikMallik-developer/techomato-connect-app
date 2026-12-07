@@ -15,7 +15,7 @@
   --raised: #f8f8f8;
   --text: #1d1c1d;
   --muted: #616061;
-  --faint: #868686;
+  --faint: #696969;             /* 5.4:1 on white: readable for small timestamps and placeholders */
   --border: #dddddd;
   --border-strong: #bbbbbb;
   --primary: #007a5a;           /* send, create, save */
@@ -293,6 +293,7 @@ fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 8px; }
 .message { position: relative; display: flex; gap: 8px; padding: 8px 20px; }
 .message[data-grouped="true"] { padding-top: 2px; padding-bottom: 2px; }
 .message:hover, .message:focus-within, .message.active { background: var(--hover); }
+.message:focus-visible, .messages:focus-visible { outline: 0; box-shadow: inset 0 0 0 2px var(--focus); }
 .message.pending { opacity: .5; }
 .gutter { width: 36px; flex: none; }
 .gutter .avatar { width: 36px; height: 36px; margin-top: 4px; }
@@ -364,7 +365,7 @@ pre code { color: var(--text); background: none; border: 0; padding: 0; }
 .composer-box { border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); }
 .composer-box:focus-within { border-color: color-mix(in srgb, var(--text) 50%, transparent); box-shadow: 0 1px 3px rgb(0 0 0 / .08); }
 .composer-box.editing { background: color-mix(in srgb, #ecb22e 10%, var(--bg)); }
-.format-bar { display: flex; align-items: center; gap: 2px; padding: 4px 4px 0; opacity: .55; }
+.format-bar { display: flex; align-items: center; gap: 2px; padding: 4px 4px 0; opacity: .8; } /* icons keep 3:1 when idle */
 .composer-box:focus-within .format-bar { opacity: 1; }
 .sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; }
 .composer textarea {
@@ -512,7 +513,7 @@ video.attachment { max-width: min(480px, 100%); max-height: 360px; border-radius
   display: flex; align-items: center; gap: 12px; padding: 12px; min-width: 260px; max-width: 100%;
   border: 1px solid var(--border); border-radius: 12px; background: var(--bg);
 }
-.card-file > [aria-hidden] { font-size: 28px; }
+.card-file > .icon { color: var(--link); }
 .card-file .name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
 .card-file .muted { font-size: 13px; }
 .card-file a:last-child { margin-left: auto; font-size: 13px; font-weight: 700; }
@@ -549,6 +550,13 @@ video.attachment { max-width: min(480px, 100%); max-height: 360px; border-radius
   .composer { padding: 0 8px 8px; }
   .format-bar { display: none; }
   .huddle-dock { left: 8px; right: 8px; width: auto; bottom: 8px; }
+  /* fingers need about 44px */
+  .conv, .section-toggle { min-height: 44px; font-size: 17px; }
+  button.icon-btn, .actions .icon-btn { width: 40px; height: 40px; min-height: 40px; }
+  .chip { height: 32px; min-height: 32px; padding: 0 10px; }
+  .menu [role="menuitem"] { min-height: 44px; }
+  .send { width: 44px; height: 40px; min-height: 40px; }
+  .tab, .conv-tab { min-height: 44px; }
   .workspace:has(.huddle-dock) .composer { padding-bottom: 120px; }
   .backdrop { padding: 0; place-items: stretch; }
   .dialog, .dialog.wide { width: 100%; height: 100%; max-height: none; border-radius: 0; }

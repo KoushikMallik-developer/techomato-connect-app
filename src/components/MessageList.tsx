@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, ty
 import { api } from "../api";
 import { conversationLabel, type Action, type Conversation, type Message, type State } from "../state";
 import MessageItem from "./MessageItem";
+import { onMessagesKeyDown } from "../a11y";
 
 const PAGE = 50;
 const GROUP_MS = 5 * 60 * 1000;
@@ -67,7 +68,7 @@ export default function MessageList({ state, conv, dispatch, onEdit, onReply }: 
   let marked = false;
 
   return (
-    <div className="messages" role="log" aria-label={`Messages in ${name}`} ref={box}
+    <div className="messages" role="log" aria-label={`Messages in ${name}`} ref={box} tabIndex={0} onKeyDown={onMessagesKeyDown}
       onScroll={(e) => { if (e.currentTarget.scrollTop === 0 && hasMore && oldest) void fetchPage(oldest); }}>
       {error && (
         <p role="alert" className="error">

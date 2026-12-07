@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { conversationLabel, type Conversation, type State } from "../state";
 import type { ListKind } from "./ListView";
 import Icon, { Avatar } from "./Icon";
+import { useMenu } from "../a11y";
 
 const canAskNotify = () => typeof Notification !== "undefined" && Notification.permission === "default";
 
@@ -20,18 +21,7 @@ export default function Sidebar({ state, view, onView, onGroups, onSelect, onBro
   const [closed, setClosed] = useState({ channel: false, dm: false });
   const [adding, setAdding] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!adding) return;
-    menu.current?.querySelector("button")?.focus();
-    const onDown = (e: MouseEvent) => !menu.current?.contains(e.target as Node) && setAdding(false);
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setAdding(false);
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [adding]);
+  useMenu(menu, adding, () => setAdding(false));
 
   const all = [...state.conversations.values()].filter((c) => !c.archivedAt);
   const label = (c: Conversation) => conversationLabel(c, state);

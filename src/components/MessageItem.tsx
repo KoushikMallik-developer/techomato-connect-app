@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type Dispatch } from "react";
+import { useRef, useState, type Dispatch } from "react";
 import { api } from "../api";
 import { renderMarkdown } from "../markdown";
 import { namesFor } from "../notify";
@@ -7,6 +7,7 @@ import { sendMessage } from "./Composer";
 import EmojiPicker from "./EmojiPicker";
 import Attachments from "./Attachments";
 import Icon, { Avatar } from "./Icon";
+import { useMenu } from "../a11y";
 
 const QUICK = ["✅", "👀", "🙌"]; // Slack's one-click reactions
 // The gutter of a grouped message is narrow: Slack shows "12:11" there, without AM/PM.
@@ -34,19 +35,11 @@ export default function MessageItem({ state, m, conv, dispatch, grouped = false,
   const [picking, setPicking] = useState(false);
   const [note, setNote] = useState("");
   const [more, setMore] = useState(false);
+  // The toolbar joins the Tab order only while this message has focus, so Tab does not walk every message's buttons.
+  const [focused, setFocused] = useState(false);
+  const tab = focused ? 0 : -1;
   const bar = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    if (!more) return;
-    bar.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
-    const onDown = (e: MouseEvent) => !bar.current?.contains(e.target as Node) && setMore(false);
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setMore(false);
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [more]);
+  useMenu(bar, more, () => setMore(false));
   const mine = m.userId === state.me.id;
   const who = state.users.get(m.userId)?.displayName ?? "Unknown";
   const label = `message from ${who} at ${time(m.createdAt)}`;
@@ -76,7 +69,8 @@ export default function MessageItem({ state, m, conv, dispatch, grouped = false,
   const repliers = [...new Set(m.replyUserIds ?? [])].slice(0, 4);
 
   return (
-    <div className={`message${m.pending ? " pending" : ""}${more || picking ? " active" : ""}`} data-grouped={grouped && !context}>
+    <div className={`message${m.pending ? " pending" : ""}${more || picking ? " active" : ""}`} data-grouped={grouped && !context} tabIndex={-1}
+      onFocus={() => setFocused(true)} onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setFocused(false)}>
       <div className="gutter">
         {grouped && !context
           ? <time className="hover-time" dateTime={m.createdAt} title={time(m.createdAt)}>{clock(m.createdAt)}</time>
@@ -107,21 +101,21 @@ export default function MessageItem({ state, m, conv, dispatch, grouped = false,
             const me = r.userIds.includes(state.me.id);
             const names = r.userIds.map((id) => state.users.get(id)?.displayName ?? "Unknown").join(", ");
             return (
-              <button key={r.emoji} type="button" className={`chip${me ? " on" : ""}`} aria-pressed={me} title={names}
+              <button key={r.emoji} type="button" tabIndex={tab} className={`chip${me ? " on" : ""}`} aria-pressed={me} title={names}
                 aria-label={`${r.emoji} ${r.count}, by ${names}`} disabled={archived} onClick={() => void react(r.emoji, !me)}>
                 <span className="chip-emoji">{r.emoji}</span> {r.count}
               </button>
             );
           })}
           {!archived && (
-            <button type="button" className="chip add-reaction" aria-label="Add reaction" title="Add reaction" onClick={() => setPicking(true)}>
+            <button type="button" tabIndex={tab} className="chip add-reaction" aria-label="Add reaction" title="Add reaction" onClick={() => setPicking(true)}>
               <Icon name="smile" size={16} /><Icon name="plus" size={10} />
             </button>
           )}
         </div>
       )}
       {!inThread && !m.parentId && (m.replyCount ?? 0) > 0 && onReply && (
-        <button type="button" className="thread-summary" onClick={() => onReply(m)}>
+        <button type="button" tabIndex={tab} className="thread-summary" onClick={() => onReply(m)}>
           {repliers.length > 0 && (
             <span className="faces" aria-hidden="true">
               {repliers.map((id) => <Avatar key={id} id={id} name={state.users.get(id)?.displayName ?? "?"} size={24} />)}
@@ -138,12 +132,12 @@ export default function MessageItem({ state, m, conv, dispatch, grouped = false,
       {live && (
         <span className="actions" role="toolbar" aria-label={`Actions for ${label}`} ref={bar}>
           {!archived && QUICK.map((e) => (
-            <button key={e} className="icon-btn emoji-btn" title={`React with ${e}`} aria-label={`React with ${e} to ${label}`} onClick={() => void react(e, !mineFor(e))}>{e}</button>
+            <button key={e} tabIndex={tab} className="icon-btn emoji-btn" title={`React with ${e}`} aria-label={`React with ${e} to ${label}`} onClick={() => void react(e, !mineFor(e))}>{e}</button>
           ))}
-          {!archived && <button className="icon-btn" title="Add reaction" aria-label={`React to ${label}`} aria-expanded={picking} onClick={() => setPicking((v) => !v)}><Icon name="smile" /></button>}
-          {onReply && !m.parentId && !inThread && <button className="icon-btn" title="Reply in thread" aria-label={`Reply in thread to ${label}`} onClick={() => onReply(m)}><Icon name="reply" /></button>}
-          <button className="icon-btn" title="Save for later" aria-label={`Save ${label}`} onClick={() => void run(async () => { await api("PUT", `/saved/${m.id}`); flash("Saved for later"); }, "Could not save")}><Icon name="bookmark" /></button>
-          <button className="icon-btn" title="More actions" aria-label={`More actions for ${label}`} aria-haspopup="menu" aria-expanded={more} onClick={() => setMore((v) => !v)}><Icon name="dots" /></button>
+          {!archived && <button tabIndex={tab} className="icon-btn" title="Add reaction" aria-label={`React to ${label}`} aria-expanded={picking} onClick={() => setPicking((v) => !v)}><Icon name="smile" /></button>}
+          {onReply && !m.parentId && !inThread && <button tabIndex={tab} className="icon-btn" title="Reply in thread" aria-label={`Reply in thread to ${label}`} onClick={() => onReply(m)}><Icon name="reply" /></button>}
+          <button tabIndex={tab} className="icon-btn" title="Save for later" aria-label={`Save ${label}`} onClick={() => void run(async () => { await api("PUT", `/saved/${m.id}`); flash("Saved for later"); }, "Could not save")}><Icon name="bookmark" /></button>
+          <button tabIndex={tab} className="icon-btn" title="More actions" aria-label={`More actions for ${label}`} aria-haspopup="menu" aria-expanded={more} onClick={() => setMore((v) => !v)}><Icon name="dots" /></button>
           {more && (
             <div className="menu message-menu" role="menu">
               <button role="menuitem" aria-label={`Pin ${label}`} onClick={() => { setMore(false); void run(async () => { await api("PUT", `/conversations/${m.conversationId}/pins/${m.id}`); flash("Pinned to this conversation"); }, "Could not pin"); }}>Pin to this conversation</button>

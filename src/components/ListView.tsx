@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type Dispatch, type FormEvent } from 
 import { api } from "../api";
 import { conversationLabel, type Action, type Conversation, type Message, type State } from "../state";
 import MessageItem from "./MessageItem";
+import { onMessagesKeyDown } from "../a11y";
 
 export type ListKind = "threads" | "mentions" | "saved" | "search";
 const TITLES: Record<ListKind, string> = { threads: "Threads", mentions: "Activity", saved: "Later", search: "Search" };
@@ -72,7 +73,7 @@ export default function ListView({ state, kind, dispatch, onOpen, onJoined, init
         </form>
       )}
       {error && <p role="alert" className="error">{error} <button onClick={() => void fetchList(query)}>Retry</button></p>}
-      <div className="messages">
+      <div className="messages" tabIndex={0} onKeyDown={onMessagesKeyDown}>
         {entries === null && <p className="muted">Loading…</p>}
         {entries?.length === 0 && <p className="muted">{kind === "search" ? (query.trim() ? "No messages match." : "Type what you're looking for.") : EMPTY[kind]}</p>}
         {entries?.map(({ message: m, unread }) => {
