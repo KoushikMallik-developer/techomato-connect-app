@@ -127,7 +127,7 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
     setUploads([]);
   };
 
-  const [formatting, setFormatting] = useState(true);
+  const [formatting, setFormatting] = useState(() => !window.matchMedia?.("(max-width: 700px)").matches); // phones start compact; Aa shows it
   const [emojiOpen, setEmojiOpen] = useState(false);
   /** Wraps the selection (or a placeholder) in markdown, as Slack's formatting buttons do. */
   function format(before: string, after = before, placeholder = "") {

@@ -36,7 +36,7 @@ export default function SignIn({ onSignedIn }: { onSignedIn: (u: User) => void }
           <input type="password" autoComplete="current-password" placeholder="Your mail password" required value={password} onChange={(e) => setPassword(e.target.value)} />
         </label>
         {error && <p role="alert" className="error">{error}</p>}
-        <button type="submit" className="big" disabled={busy}>Sign in</button>
+        <button type="submit" className="big" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
       </form>
     </main>
   );

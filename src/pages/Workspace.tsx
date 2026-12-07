@@ -39,6 +39,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   const youRef = useRef<HTMLDivElement>(null);
   useMenu(youRef, youOpen, () => setYouOpen(false));
   const [loadError, setLoadError] = useState("");
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<Message | null>(null);
   const [chatOpen, setChatOpen] = useState(false); // narrow screens show the list or the chat
@@ -92,6 +93,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
     ]).then(
       ([users, conversations, groups, threads]) => {
         dispatch({ type: "loaded", users, conversations });
+        setLoaded(true);
         dispatch({ type: "groups", groups });
         if (threads.length) dispatch({ type: "threadsUnread" });
       },
@@ -149,6 +151,46 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   const current = state.currentId === null || !chatVisible || view ? undefined : state.conversations.get(state.currentId);
   const openThread = current && thread?.convId === current.id ? thread.parentId : null;
   const side = huddle && huddleOpen ? "huddle" : openThread ? "thread" : null;
+
+  // The page address follows what is open (#/c/12, #/c/12/t/345, #/mentions, #/), so the phone's Back button,
+  // the browser's Back and Forward, a reload and a shared link all land in the right place.
+  const route = view ? `#/${view}` : current ? `#/c/${current.id}${openThread ? `/t/${openThread}` : ""}` : "#/";
+  const showViewRef = useRef(showView);
+  showViewRef.current = showView;
+  const applyRoute = useCallback((hash: string) => {
+    const c = /^#\/c\/(\d+)(?:\/t\/(\d+))?$/.exec(hash);
+    const v = /^#\/(threads|mentions|saved|search)$/.exec(hash);
+    if (c && stateRef.current.conversations.has(Number(c[1]))) openAt.current(Number(c[1]), c[2] ? Number(c[2]) : undefined);
+    else if (v) showViewRef.current(v[1] as ListKind);
+    else {
+      setView(null);
+      setThread(null);
+      setChatOpen(false);
+    }
+  }, []);
+  const firstHash = useRef(location.hash); // read before anything rewrites it
+  const [routed, setRouted] = useState(false);
+  useEffect(() => {
+    if (!loaded || routed) return;
+    if (firstHash.current && firstHash.current !== "#/") applyRoute(firstHash.current);
+    setRouted(true);
+  }, [loaded, routed, applyRoute]);
+  const replaceNext = useRef(true); // the first address, and one fixed up after Back, replace instead of adding a step
+  const [pops, setPops] = useState(0); // re-checks the address after Back even when the screen does not change
+  useEffect(() => {
+    const onPop = () => {
+      replaceNext.current = true;
+      applyRoute(location.hash);
+      setPops((n) => n + 1);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [applyRoute]);
+  useEffect(() => {
+    if (!routed) return;
+    if (location.hash !== route) history[replaceNext.current ? "replaceState" : "pushState"](null, "", route);
+    replaceNext.current = false;
+  }, [route, routed, pops]);
 
   const label = (id: number) => {
     const c = state.conversations.get(id);
