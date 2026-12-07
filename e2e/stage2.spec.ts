@@ -29,7 +29,8 @@ test("thread reply, reaction and mention arrive live; search finds the reply", a
   await ben.page.getByRole("button", { name: "React with 🎉" }).first().click();
   await expect(log(ana.page).getByRole("button", { name: /🎉 1/ })).toBeVisible();
 
-  // ben replies in the thread, mentioning ana
+  // ben replies in the thread, mentioning ana (the toolbar shows on hover, as in Slack)
+  await benMsg.hover();
   await benMsg.getByRole("button", { name: /^Reply in thread/ }).click();
   const thread = ben.page.getByRole("complementary", { name: "Thread" });
   const replyBox = thread.getByRole("textbox", { name: "Message reply" });

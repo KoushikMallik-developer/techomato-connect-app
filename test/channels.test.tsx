@@ -65,6 +65,8 @@ it("#general has no Leave or Archive; other channels do, and leaving removes the
   installFakeApi({ ...base, "GET /conversations": { json: [general, conv(4, { name: "random" })] }, "POST /channels/4/leave": { status: 204 } });
   render(<App />);
   const nav = await screen.findByRole("navigation", { name: "Conversations" });
+  expect(screen.queryByRole("complementary", { name: "Details" })).not.toBeInTheDocument(); // closed until asked for, as in Slack
+  await userEvent.click(await screen.findByRole("button", { name: "Details" }));
   expect(await screen.findByRole("complementary", { name: "Details" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Leave channel" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Archive channel" })).not.toBeInTheDocument();
@@ -81,6 +83,7 @@ it.each([
   installFakeApi({ ...base, "GET /me": me, "GET /conversations": { json: [general, conv(4, { name: "random", createdBy })] } });
   render(<App />);
   await userEvent.click(await within(await screen.findByRole("navigation", { name: "Conversations" })).findByRole("button", { name: /random/ }));
+  await userEvent.click(await screen.findByRole("button", { name: "Details" }));
   await screen.findByRole("button", { name: "Leave channel" });
   expect(!!screen.queryByRole("button", { name: "Archive channel" })).toBe(shown);
 });

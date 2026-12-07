@@ -6,6 +6,7 @@ import type { Action, Conversation, Message, State } from "../state";
 import { sendMessage } from "./Composer";
 import EmojiPicker from "./EmojiPicker";
 import Attachments from "./Attachments";
+import Icon, { Avatar } from "./Icon";
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 const ago = (iso: string) => {
@@ -53,7 +54,13 @@ export default function MessageItem({ state, m, conv, dispatch, grouped = false,
   };
 
   return (
-    <div className={`message${m.pending ? " pending" : ""}`} data-grouped={grouped}>
+    <div className={`message${m.pending ? " pending" : ""}`} data-grouped={grouped && !context}>
+      <div className="gutter">
+        {grouped && !context
+          ? <time className="hover-time" dateTime={m.createdAt}>{time(m.createdAt)}</time>
+          : <Avatar id={m.userId} name={who} />}
+      </div>
+      <div className="content">
       {(!grouped || context) && (
         <div className="meta">
           <strong>{who}</strong> <time className="muted" dateTime={m.createdAt}>{time(m.createdAt)}</time>
@@ -94,18 +101,19 @@ export default function MessageItem({ state, m, conv, dispatch, grouped = false,
       )}
       {error && <p role="alert" className="error">{error}</p>}
       {note && <p role="status" className="muted">{note}</p>}
+      </div>
       {live && (
-        <span className="actions">
-          {!archived && <button className="secondary" aria-label={`React to ${label}`} aria-expanded={picking} onClick={() => setPicking((v) => !v)}>React</button>}
-          {onReply && !m.parentId && !inThread && <button className="secondary" aria-label={`Reply in thread to ${label}`} onClick={() => onReply(m)}>Reply</button>}
-          <button className="secondary" aria-label={`Pin ${label}`} onClick={() => void run(async () => { await api("PUT", `/conversations/${m.conversationId}/pins/${m.id}`); flash("Pinned"); }, "Could not pin")}>Pin</button>
-          <button className="secondary" aria-label={`Save ${label}`} onClick={() => void run(async () => { await api("PUT", `/saved/${m.id}`); flash("Saved"); }, "Could not save")}>Save</button>
-          {mine && onEdit && <button className="secondary" aria-label={`Edit ${label}`} onClick={() => onEdit(m)}>Edit</button>}
+        <span className="actions" role="toolbar" aria-label={`Actions for ${label}`}>
+          {!archived && <button className="icon-btn" title="Add reaction" aria-label={`React to ${label}`} aria-expanded={picking} onClick={() => setPicking((v) => !v)}><Icon name="smile" /></button>}
+          {onReply && !m.parentId && !inThread && <button className="icon-btn" title="Reply in thread" aria-label={`Reply in thread to ${label}`} onClick={() => onReply(m)}><Icon name="reply" /></button>}
+          <button className="icon-btn" title="Pin to channel" aria-label={`Pin ${label}`} onClick={() => void run(async () => { await api("PUT", `/conversations/${m.conversationId}/pins/${m.id}`); flash("Pinned"); }, "Could not pin")}><Icon name="pin" /></button>
+          <button className="icon-btn" title="Save for later" aria-label={`Save ${label}`} onClick={() => void run(async () => { await api("PUT", `/saved/${m.id}`); flash("Saved"); }, "Could not save")}><Icon name="bookmark" /></button>
+          {mine && onEdit && <button className="icon-btn" title="Edit message" aria-label={`Edit ${label}`} onClick={() => onEdit(m)}><Icon name="edit" /></button>}
           {(mine || state.me.isAdmin) && (
-            <button className="secondary" aria-label={`Delete ${label}`} onClick={() => void run(async () => {
+            <button className="icon-btn" title="Delete message" aria-label={`Delete ${label}`} onClick={() => void run(async () => {
               const gone = await api<Message>("DELETE", `/messages/${m.id}`);
               dispatch(gone.parentId && !gone.alsoInChannel ? { type: "message/patch", message: gone } : { type: "messageEdited", conversationId: m.conversationId, message: gone });
-            }, "Could not delete the message")}>Delete</button>
+            }, "Could not delete the message")}><Icon name="trash" /></button>
           )}
           {picking && <EmojiPicker onPick={(e) => void react(e, true)} onClose={() => setPicking(false)} />}
         </span>
