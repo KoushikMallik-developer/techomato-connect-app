@@ -91,11 +91,15 @@ it("ArrowUp in an empty composer edits your last message; Escape cancels", async
   const box = await screen.findByRole("textbox", { name: "Message #general" });
   await screen.findByText("theirs");
   await userEvent.type(box, "{ArrowUp}");
-  expect(box).toHaveValue("mine");
+  // The message opens its own editor in place, as Slack's does; the box at the bottom stays free.
+  const edit = await screen.findByRole("textbox", { name: "Edit message" });
+  expect(edit).toHaveValue("mine");
+  expect(edit).toHaveFocus();
   await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("textbox", { name: "Edit message" })).not.toBeInTheDocument();
   expect(box).toHaveValue("");
   await userEvent.type(box, "{ArrowUp}");
-  await userEvent.type(box, " edited{Enter}");
+  await userEvent.type(await screen.findByRole("textbox", { name: "Edit message" }), " edited{Enter}");
   expect(await screen.findByText("(edited)")).toBeInTheDocument();
   expect(calls).toContainEqual({ method: "PATCH", path: "/messages/1", body: { body: "mine edited" } });
 });
@@ -142,6 +146,16 @@ it("delete replaces the message with the server copy", async () => {
   expect(await screen.findByText("This message was deleted")).toBeInTheDocument();
 });
 
+it("delete asks first; saying no keeps the message", async () => {
+  vi.mocked(window.confirm).mockReturnValue(false);
+  const calls = installFakeApi(base([msg(1, 1, "mine", "2026-01-05T10:00:00Z")]));
+  render(<App />);
+  await userEvent.click(within(await messageMenu()).getByRole("menuitem", { name: /^Delete message/ }));
+  expect(window.confirm).toHaveBeenCalledWith("Delete this message? This can't be undone.");
+  expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+  expect(screen.getByText("mine")).toBeInTheDocument();
+});
+
 it("a failed delete shows its own error, not the load banner with Retry", async () => {
   installFakeApi({
     ...base([msg(1, 1, "mine", "2026-01-05T10:00:00Z")]),
@@ -168,7 +182,7 @@ it("an edit in progress does not leak into a conversation opened from the channe
   const box = await screen.findByRole("textbox", { name: "Message #general" });
   await screen.findByText("mine");
   await userEvent.type(box, "{ArrowUp}");
-  expect(box).toHaveValue("mine");
+  expect(await screen.findByRole("textbox", { name: "Edit message" })).toHaveValue("mine");
   await addChannels("Browse channels");
   await userEvent.click(await screen.findByRole("button", { name: "Join random" }));
   const next = await screen.findByRole("textbox", { name: "Message #random" });
@@ -197,8 +211,9 @@ it("does not send typing while editing a message", async () => {
   await screen.findByText("mine");
   box.focus();
   await userEvent.keyboard("{ArrowUp}");
-  await waitFor(() => expect(box).toHaveValue("mine"));
-  await userEvent.type(box, "x");
+  const edit = await screen.findByRole("textbox", { name: "Edit message" });
+  expect(edit).toHaveValue("mine");
+  await userEvent.type(edit, "x");
   expect(last().sent.filter((e) => e.type === "typing")).toEqual([]);
   await userEvent.keyboard("{Escape}"); // control: once not editing, typing does send
   await userEvent.type(box, "y");

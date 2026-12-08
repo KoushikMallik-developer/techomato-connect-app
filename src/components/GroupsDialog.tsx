@@ -72,7 +72,7 @@ export default function GroupsDialog({ state, dispatch, onClose }: { state: Stat
                 <button className="secondary" onClick={() => { setAddingTo(g.id); setPicked(new Set()); }}>Add people</button>
               )}
               {state.me.isAdmin && (
-                <button className="danger" onClick={() => void run(async () => {
+                <button className="danger" onClick={() => confirm(`Delete @${g.handle} for everyone? This can't be undone.`) && void run(async () => {
                   await api("DELETE", `/groups/${g.id}`);
                   dispatch({ type: "group/removed", id: g.id });
                 }, "Could not delete")}>Delete group</button>

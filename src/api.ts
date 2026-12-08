@@ -4,7 +4,11 @@ export class ApiError extends Error {
   }
 }
 
-export type User = { id: number; email: string; displayName: string; title: string; statusText: string; deactivatedAt: string | null };
+export type User = {
+  id: number; email: string; displayName: string; title: string | null; statusText: string | null; deactivatedAt: string | null;
+  statusEmoji?: string | null; statusExpiresAt?: string | null; avatar?: string | null; awayManual?: boolean; pausedUntil?: string | null;
+};
+export const API = import.meta.env.VITE_API_URL ?? "";
 
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
   let res: Response;

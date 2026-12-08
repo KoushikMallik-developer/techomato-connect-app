@@ -63,7 +63,7 @@ function Stage({ title, onLeave, onMinimize }: { title: string; onLeave: () => v
   const screens = tracks.filter((t) => t.source === Track.Source.ScreenShare);
   const cams = tracks.filter((t) => t.source === Track.Source.Camera).slice(0, MAX_TILES);
   return (
-    <aside className="details huddle" aria-label="Huddle">
+    <aside className="details huddle" data-theme="dark" aria-label="Huddle">
       <header className="panel-head">
         <h2><Icon name="headphones" size={18} /> Huddle <span className="muted">{title}</span></h2>
         <button className="icon-btn" onClick={onMinimize} aria-label="Minimize" title="Minimize"><Icon name="chevron" size={20} /></button>
@@ -83,7 +83,7 @@ function Stage({ title, onLeave, onMinimize }: { title: string; onLeave: () => v
 function Dock({ title, onLeave, onOpen }: { title: string; onLeave: () => void; onOpen: () => void }) {
   const people = useParticipants();
   return (
-    <div className="huddle-dock" role="region" aria-label="Huddle">
+    <div className="huddle-dock" data-theme="dark" role="region" aria-label="Huddle">
       <div className="dock-head">
         <Icon name="headphones" size={16} />
         <span className="dock-title">{title}</span>

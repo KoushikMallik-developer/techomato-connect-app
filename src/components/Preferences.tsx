@@ -16,10 +16,11 @@ export default function Preferences({ onClose }: { onClose: () => void }) {
         {THEMES.map((t) => (
           <label key={t.id} className={`theme-card${theme === t.id ? " on" : ""}`}>
             <input type="radio" name="theme" value={t.id} checked={theme === t.id} onChange={() => pick(t.id)} />
-            <span className="theme-preview" aria-hidden="true">
-              <span style={{ background: t.colors[0] }} />
-              <span style={{ background: t.colors[1] }} />
-              <span className="theme-pane" style={{ background: t.colors[3] }}><i style={{ background: t.colors[2] }} /></span>
+            {/* the preview carries its own theme, so it shows that theme's real colours */}
+            <span className="theme-preview" data-theme={t.id} aria-hidden="true">
+              <span />
+              <span />
+              <span className="theme-pane"><i /></span>
             </span>
             <span className="theme-text"><strong>{t.name}</strong><span className="muted">{t.note}</span></span>
           </label>

@@ -63,9 +63,9 @@ export default function ThreadPanel({ state, conv, parentId, dispatch, onClose }
       <div className="messages" role="log" aria-label="Thread replies" ref={box} tabIndex={0} onKeyDown={onMessagesKeyDown}>
         {thread && <MessageItem state={state} m={thread.parent} conv={conv} dispatch={dispatch} inThread />}
         {thread && <div className="reply-count" role="separator">{thread.replies.length} {thread.replies.length === 1 ? "reply" : "replies"}</div>}
-        {thread?.replies.map((m) => <MessageItem key={m.id} state={state} m={m} conv={conv} dispatch={dispatch} onEdit={setEditing} inThread />)}
+        {thread?.replies.map((m) => <MessageItem key={m.id} state={state} m={m} conv={conv} dispatch={dispatch} onEdit={setEditing} inThread editing={m.id === editing?.id} />)}
       </div>
-      <Composer state={state} conv={conv} dispatch={dispatch} editing={editing} onEdit={setEditing} parentId={parentId} />
+      <Composer state={state} conv={conv} dispatch={dispatch} editing={null} onEdit={setEditing} parentId={parentId} />
     </aside>
   );
 }

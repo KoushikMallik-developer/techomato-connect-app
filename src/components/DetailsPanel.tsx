@@ -84,9 +84,9 @@ export default function DetailsPanel({ state, conv, tab: firstTab = "about", onU
             )}
             {isChannel && !isGeneral && (
               <div className="box actions-box">
-                <button className="link danger-link" onClick={() => run(async () => { await api("POST", `${base}/leave`); onGone(conv.id); }, "Could not leave")}>Leave channel</button>
+                <button className="link danger-link" onClick={() => (!conv.isPrivate || confirm("Leave this private channel? You'll need someone to add you back.")) && run(async () => { await api("POST", `${base}/leave`); onGone(conv.id); }, "Could not leave")}>Leave channel</button>
                 {(conv.createdBy === state.me.id || state.me.isAdmin) && (
-                  <button className="link danger-link" onClick={() => run(async () => { await api("POST", `${base}/archive`); onGone(conv.id); }, "Could not archive")}>Archive channel</button>
+                  <button className="link danger-link" onClick={() => confirm("Archive this channel for everyone? This can't be undone.") && run(async () => { await api("POST", `${base}/archive`); onGone(conv.id); }, "Could not archive")}>Archive channel</button>
                 )}
               </div>
             )}

@@ -90,9 +90,11 @@ it("opens wss /ws, pages catch-up from the highest confirmed id and refetches co
   expect(urls).toEqual([
     "https://api.example.com/conversations/5/messages?after=10&limit=100",
     "https://api.example.com/conversations/5/messages?after=110&limit=100",
+    "https://api.example.com/conversations/5/messages?limit=100", // the latest page again: edits and deletions made while away
     "https://api.example.com/conversations",
     "https://api.example.com/groups",
     "https://api.example.com/huddles",
+    "https://api.example.com/reminders",
   ]);
   expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "loaded", conversations: [conv(5)] }));
   vi.unstubAllEnvs();
@@ -136,8 +138,8 @@ it("a reconnect during a burst, with events arriving while catch-up is in flight
     await gate;
     urls.push(u);
     if (!u.includes("/messages")) return new Response("[]");
-    const after = Number(/after=(\d+)/.exec(u)![1]);
-    return new Response(JSON.stringify(server.filter((m) => m.id > after).slice(0, 100)));
+    const after = /after=(\d+)/.exec(u);
+    return new Response(JSON.stringify(after ? server.filter((m) => m.id > Number(after[1])).slice(0, 100) : server.slice(-100))); // no after: the newest page
   }));
   let state: State = { ...initialState(user), messages: new Map([[5, Array.from({ length: 10 }, (_, i) => msg(1 + i))]]) };
   stops.push(connectLive((a) => (state = reduce(state, a)), () => state, vi.fn()));
@@ -154,7 +156,7 @@ it("a reconnect during a burst, with events arriving while catch-up is in flight
   await flush();
   await vi.advanceTimersByTimeAsync(10);
   expect(ids(state.messages.get(5)!)).toEqual(Array.from({ length: 112 }, (_, i) => i + 1));
-  expect(urls.filter((u) => u.includes("/messages")).every((u) => u.includes("after=10&") || u.includes("after=110&"))).toBe(true);
+  expect(urls.filter((u) => u.includes("/messages")).every((u) => u.includes("after=10&") || u.includes("after=110&") || u.endsWith("/messages?limit=100"))).toBe(true);
 });
 
 it("catch-up asks for after=<highest id>", async () => {

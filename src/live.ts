@@ -29,6 +29,7 @@ export function connectLive(
   onSignedOut: () => void,
   onNewMessage: (m: Message) => void = () => {}, // a message from someone else arrived live (for notifications)
   onThreadReply: (m: Message) => void = () => {}, // a reply in a thread I follow
+  onReminder: (m: Message) => void = () => {}, // a reminder I set is due
 ): () => void {
   let ws: WebSocket | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -41,6 +42,22 @@ export function connectLive(
   const mark = new Map<number, number>();
   let synced = false;
   let run = 0; // only the latest catch-up run may set synced
+  // Reminders reach only open tabs: one that went off with none open is shown at the next catch-up, once.
+  const seenKey = () => `connect-reminder-seen:${getState().me.id}`;
+  const seenReminder = () => {
+    try {
+      return localStorage.getItem(seenKey());
+    } catch {
+      return null;
+    }
+  };
+  const markReminder = (doneAt: string) => {
+    try {
+      localStorage.setItem(seenKey(), doneAt);
+    } catch {
+      /* no storage: a missed reminder is only listed in Activity */
+    }
+  };
 
   async function catchUp() {
     const me = ++run;
@@ -61,6 +78,12 @@ export function connectLive(
         mark.set(id, after);
         if (!top || page.length < PAGE) break;
       }
+      if (top) {
+        // Edits, deletions and reactions made while away: the latest page again (the merge replaces by id).
+        const recent = await api<Message[]>("GET", `/conversations/${id}/messages?limit=${PAGE}`).catch(gone);
+        if (closed) return;
+        if (recent) dispatch({ type: "messages", conversationId: id, messages: recent });
+      }
     }
     // Open threads: replies that arrived while away.
     for (const [parentId, t] of [...getState().threads]) {
@@ -79,6 +102,15 @@ export function connectLive(
     const huddles = await api<{ conversationId: number; userIds: number[] }[]>("GET", "/huddles").catch(() => null);
     if (closed) return;
     if (huddles) dispatch({ type: "huddles", list: huddles });
+    const reminders = await api<{ doneAt: string | null; message: Message }[]>("GET", "/reminders").catch(() => null);
+    if (closed) return;
+    const since = seenReminder();
+    const newest = reminders?.find((r) => r.doneAt); // newest first
+    if (reminders && since === null) markReminder(new Date().toISOString()); // first visit: nothing counts as missed
+    else if (since && newest && Date.parse(newest.doneAt!) > Date.parse(since)) {
+      markReminder(newest.doneAt!);
+      onReminder(newest.message);
+    }
     if (me === run) synced = true;
   }
 
@@ -108,7 +140,15 @@ export function connectLive(
       case "mention":
         return dispatch({ type: "mention", conversationId: e.message.conversationId });
       case "prefs":
-        return dispatch({ type: "prefs", conversationId: e.conversationId, notify: e.notify, muted: e.muted });
+        return dispatch({ type: "prefs", conversationId: e.conversationId, notify: e.notify, muted: e.muted, starred: e.starred });
+      case "user.updated":
+        return dispatch({ type: "user", user: e.user });
+      case "scheduled.changed":
+        return dispatch({ type: "later" });
+      case "reminder":
+        dispatch({ type: "later" });
+        if (e.reminder.doneAt) markReminder(e.reminder.doneAt);
+        return onReminder(e.reminder.message);
       case "huddle.updated":
         return dispatch({ type: "huddle", conversationId: e.conversationId, userIds: e.userIds });
       case "huddle.ring":
@@ -129,7 +169,7 @@ export function connectLive(
       case "typing":
         return dispatch({ type: "typing", conversationId: e.conversationId, userId: e.userId, until: Date.now() + TYPING_MS });
       case "read":
-        return dispatch({ type: "read", conversationId: e.conversationId, lastReadId: e.lastReadId });
+        return dispatch({ type: "read", conversationId: e.conversationId, lastReadId: e.lastReadId, unread: e.unread, mentions: e.mentions });
     }
   }
 

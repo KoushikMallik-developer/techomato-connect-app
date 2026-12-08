@@ -10,7 +10,13 @@ import QuickSwitcher from "../components/QuickSwitcher";
 import TypingIndicator from "../components/TypingIndicator";
 import Sidebar from "../components/Sidebar";
 import GroupsDialog from "../components/GroupsDialog";
-import ListView, { type ListKind } from "../components/ListView";
+import ListView, { type ListKind, type View } from "../components/ListView";
+import { PeopleView, ProfileCard, ProfileDialog } from "../components/Profile";
+import { DraftsView, ShortcutsDialog, UnreadsView } from "../components/Views";
+import WhenDialog from "../components/WhenDialog";
+import { sidebarOrder } from "../components/Sidebar";
+import { OpenProfile, People, pausePresets, whenText } from "../context";
+import { clearDrafts, setDraftOwner } from "../drafts";
 import ThreadPanel from "../components/ThreadPanel";
 import type { ActiveHuddle } from "../components/Huddle";
 import IncomingCall from "../components/IncomingCall";
@@ -22,14 +28,18 @@ import { connectLive } from "../live";
 import { playSound } from "../sounds";
 import { useMenu } from "../a11y";
 import { shouldNotify, shouldNotifyReply, showNotification } from "../notify";
-import { conversationLabel, initialState, reduce, type Conversation, type Group, type Me, type Message } from "../state";
+import { conversationLabel, initialState, pausedNow, reduce, statusOf, type Conversation, type Group, type Me, type Message } from "../state";
 
 const NARROW = "(max-width: 700px)"; // keep in step with theme.css
 
 export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut: () => void }) {
+  setDraftOwner(user.id); // before any composer reads its draft
   const [state, dispatch] = useReducer(reduce, user, initialState);
-  const [dialog, setDialog] = useState<"browse" | "channel" | "dm" | "switch" | "groups" | "prefs" | null>(null);
-  const [view, setView] = useState<ListKind | null>(null); // a cross-conversation list instead of a conversation
+  const [dialog, setDialog] = useState<"browse" | "channel" | "dm" | "switch" | "groups" | "prefs" | "profile" | "shortcuts" | "pause" | null>(null);
+  const [view, setView] = useState<View | null>(null); // a cross-conversation list instead of a conversation
+  const [profileId, setProfileId] = useState<number | null>(null); // whose profile card is open
+  const [jumpTo, setJumpTo] = useState<number | null>(null); // a linked message to scroll to
+  const [reminder, setReminder] = useState<Message | null>(null); // a reminder that just went off
   const [thread, setThread] = useState<{ convId: number; parentId: number } | null>(null);
   const [huddle, setHuddle] = useState<ActiveHuddle | null>(null);
   const [huddleOpen, setHuddleOpen] = useState(false);
@@ -65,18 +75,44 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
     const notifyIf = (check: (s: typeof state, m: Message) => boolean) => (m: Message) => {
       const s = stateRef.current;
       const c = s.conversations.get(m.conversationId);
-      if (!c || !check(s, m)) return;
+      if (!c || !check(s, m) || pausedNow(s.me)) return; // paused notifications: no sound, no pop-up
       playSound("message"); // same rule as the notification: the conversation's "Notify me about" setting
       showNotification(s, m, c.kind === "channel" ? `#${c.name}` : conversationLabel(c, s), () => openAt.current(c.id, m.parentId ?? undefined));
     };
-    return connectLive(dispatch, () => stateRef.current, () => signedOutRef.current(), notifyIf(shouldNotify), notifyIf(shouldNotifyReply));
+    const onReminder = (m: Message) => {
+      setReminder(m);
+      const s = stateRef.current;
+      if (pausedNow(s.me)) return;
+      playSound("message");
+      showNotification(s, m, "Reminder", () => openAt.current(m.conversationId, m.parentId ?? undefined));
+    };
+    return connectLive(dispatch, () => stateRef.current, () => signedOutRef.current(), notifyIf(shouldNotify), notifyIf(shouldNotifyReply), onReminder);
   }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      const typing = e.target instanceof HTMLElement && !!e.target.closest("input, textarea, select, [contenteditable]");
+      if ((e.ctrlKey || e.metaKey) && e.key === "/") {
+        e.preventDefault();
+        setDialog("shortcuts");
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        showViewRef.current("unreads");
+      } else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        // Alt+↑/↓: the conversation above or below in the sidebar; with Shift, the next one with unread messages.
+        e.preventDefault();
+        const s = stateRef.current;
+        const order = sidebarOrder(s);
+        const step = e.key === "ArrowUp" ? -1 : 1;
+        const at = order.findIndex((c) => c.id === s.currentId);
+        for (let i = (at < 0 ? (step > 0 ? -1 : order.length) : at) + step; i >= 0 && i < order.length; i += step) {
+          if (e.shiftKey && !(order[i].unread > 0 && !order[i].muted)) continue;
+          openAt.current(order[i].id);
+          break;
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setDialog("switch");
-      } else if (e.key === "/" && !(e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable]"))) {
+      } else if (e.key === "/" && !typing) {
         e.preventDefault();
         showView("search");
       }
@@ -121,6 +157,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
     try {
       await leaveHuddle(); // while still signed in, so the server hears it
       await api("POST", "/auth/logout");
+      clearDrafts();
       onSignedOut();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not sign out");
@@ -142,7 +179,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
     setDialog(null);
   };
   // A list view replaces the conversation, so nothing counts as being read meanwhile.
-  function showView(v: ListKind) {
+  function showView(v: View) {
     dispatch({ type: "select", id: null });
     setView(v);
     setThread(null);
@@ -155,13 +192,40 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   // The page address follows what is open (#/c/12, #/c/12/t/345, #/mentions, #/), so the phone's Back button,
   // the browser's Back and Forward, a reload and a shared link all land in the right place.
   const route = view ? `#/${view}` : current ? `#/c/${current.id}${openThread ? `/t/${openThread}` : ""}` : "#/";
+  const pause = async (until: Date | null) => {
+    setError("");
+    try {
+      dispatch({ type: "user", user: await api<User>("PATCH", "/me", { pausedUntil: until?.toISOString() ?? null }) });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not change notifications");
+    }
+  };
+  const setAway = async (away: boolean) => {
+    setError("");
+    try {
+      dispatch({ type: "user", user: await api<User>("PATCH", "/me", { awayManual: away }) });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not change your status");
+    }
+  };
+  const messageUser = async (userId: number) => {
+    setError("");
+    try {
+      open(await api<Conversation>("POST", "/dms", { userIds: [userId] }));
+      setProfileId(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not open the conversation");
+    }
+  };
   const showViewRef = useRef(showView);
   showViewRef.current = showView;
   const applyRoute = useCallback((hash: string) => {
-    const c = /^#\/c\/(\d+)(?:\/t\/(\d+))?$/.exec(hash);
-    const v = /^#\/(threads|mentions|saved|search)$/.exec(hash);
-    if (c && stateRef.current.conversations.has(Number(c[1]))) openAt.current(Number(c[1]), c[2] ? Number(c[2]) : undefined);
-    else if (v) showViewRef.current(v[1] as ListKind);
+    const c = /^#\/c\/(\d+)(?:\/t\/(\d+)|\/m\/(\d+))?$/.exec(hash);
+    const v = /^#\/(threads|mentions|saved|search|people|drafts|unreads)$/.exec(hash);
+    if (c && stateRef.current.conversations.has(Number(c[1]))) {
+      openAt.current(Number(c[1]), c[2] ? Number(c[2]) : undefined);
+      if (c[3]) setJumpTo(Number(c[3])); // a link to one message: scroll to it
+    } else if (v) showViewRef.current(v[1] as View);
     else {
       setView(null);
       setThread(null);
@@ -177,7 +241,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   }, [loaded, routed, applyRoute]);
   // The tab title says where you are and how many mentions and DMs wait, as Slack's does: "(3) #general · Techomato Connect".
   const waiting = [...state.conversations.values()].reduce((n, c) => n + (c.archivedAt || c.muted ? 0 : (c.mentions ?? 0) + (c.kind === "dm" ? c.unread : 0)), 0);
-  const place = view ? { threads: "Threads", mentions: "Activity", saved: "Later", search: "Search" }[view] : current ? (current.kind === "channel" ? `#${current.name}` : conversationLabel(current, state)) : "";
+  const place = view ? { threads: "Threads", mentions: "Activity", saved: "Later", search: "Search", people: "People", drafts: "Drafts & sent", unreads: "All unreads" }[view] : current ? (current.kind === "channel" ? `#${current.name}` : conversationLabel(current, state)) : "";
   useEffect(() => {
     document.title = `${waiting ? `(${waiting}) ` : ""}${place ? `${place} · ` : ""}Techomato Connect`;
   }, [waiting, place]);
@@ -234,6 +298,18 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
     setEditing(null); // an edit belongs to one conversation
     setDetails(null);
   }, [current?.id]);
+  const star = async (c: Conversation) => {
+    setError("");
+    try {
+      const next = await api<Conversation>("PATCH", `/conversations/${c.id}/prefs`, { starred: !c.starred });
+      dispatch({ type: "prefs", conversationId: c.id, notify: next.notify, muted: !!next.muted, starred: !!next.starred });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not star the conversation");
+    }
+  };
+  const myStatus = statusOf(state.users.get(state.me.id) ?? state.me);
+  const paused = pausedNow(state.me);
+  const myPresence = state.me.awayManual ? "away" : state.presence.get(state.me.id) ?? "online";
 
   const mentionCount = [...state.conversations.values()].reduce((n, c) => n + (c.archivedAt ? 0 : c.mentions ?? 0), 0);
   const goHome = () => {
@@ -248,6 +324,8 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   );
 
   return (
+    <People.Provider value={state.users}>
+    <OpenProfile.Provider value={setProfileId}>
     <div className={`workspace${chatOpen || (narrow && side === "huddle") ? " show-chat" : ""}${narrow && side ? " show-details" : ""}`}>
       <header className="topbar">
         <button className="searchbox" onClick={() => showView("search")}><Icon name="search" size={15} /> Search Techomato</button>
@@ -257,19 +335,35 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
         {railItem("Home", "home", !view || view === "threads", goHome)}
         {railItem("Activity", "bell", view === "mentions", () => showView("mentions"), mentionCount)}
         {railItem("Later", "bookmark", view === "saved", () => showView("saved"))}
+        {railItem("People", "user", view === "people", () => showView("people"))}
         <div className="you" ref={youRef}>
           <button className="you-btn" aria-label="You" aria-haspopup="menu" aria-expanded={youOpen} onClick={() => setYouOpen((v) => !v)}>
             <Avatar id={state.me.id} name={state.me.displayName} size={36} />
-            <span className={`dot ${state.presence.get(state.me.id) ?? "online"}`} aria-hidden="true" />
+            <span className={`dot ${myPresence}`} aria-hidden="true" />
+            {paused && <span className="zzz" aria-hidden="true">z</span>}
           </button>
           {youOpen && (
             <div className="menu you-menu" role="menu">
               <div className="you-head">
                 <Avatar id={state.me.id} name={state.me.displayName} size={36} />
-                <span><strong>{state.me.displayName}</strong><span className="muted"><span className="dot online" aria-hidden="true" /> Active</span></span>
+                <span><strong>{state.me.displayName}</strong><span className="muted"><span className={`dot ${myPresence}`} aria-hidden="true" /> {myPresence === "away" ? "Away" : "Active"}</span></span>
               </div>
+              <button role="menuitem" className="status-item" onClick={() => { setYouOpen(false); setDialog("profile"); }}>
+                {myStatus ? <><span aria-hidden="true">{myStatus.emoji}</span> {myStatus.text || "Update your status"}</> : <><Icon name="smile" size={16} /> Update your status</>}
+              </button>
               <hr />
+              <button role="menuitem" onClick={() => { setYouOpen(false); void setAway(!state.me.awayManual); }}>
+                {state.me.awayManual ? "Set yourself as active" : "Set yourself as away"}
+              </button>
+              {paused ? (
+                <button role="menuitem" onClick={() => { setYouOpen(false); void pause(null); }}>Resume notifications <span className="muted">(paused until {whenText(state.me.pausedUntil!)})</span></button>
+              ) : (
+                <button role="menuitem" onClick={() => { setYouOpen(false); setDialog("pause"); }}>Pause notifications</button>
+              )}
+              <hr />
+              <button role="menuitem" onClick={() => { setYouOpen(false); setProfileId(state.me.id); }}>Profile</button>
               <button role="menuitem" onClick={() => { setYouOpen(false); setDialog("prefs"); }}>Preferences</button>
+              <button role="menuitem" className="shortcuts-item" onClick={() => { setYouOpen(false); setDialog("shortcuts"); }}>Keyboard shortcuts</button>
               <hr />
               <button role="menuitem" onClick={() => { setYouOpen(false); void signOut(); }}>Sign out</button>
             </div>
@@ -289,6 +383,13 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
       <main className="pane">
         {error && <p role="alert" className="error banner">{error}</p>}
         {declinedBy && <p role="status" className="muted banner">{declinedBy} declined the call.</p>}
+        {reminder && (
+          <p role="status" className="banner reminder-banner">
+            <Icon name="clock" size={16} /> Reminder: <span className="snippet">{reminder.body.slice(0, 120)}</span>
+            <button className="secondary small" onClick={() => { setReminder(null); openConversation(reminder.conversationId, reminder.parentId ?? undefined); }}>View</button>
+            <button className="icon-btn" aria-label="Dismiss reminder" onClick={() => setReminder(null)}><Icon name="close" size={14} /></button>
+          </p>
+        )}
         {loadError && (
           <p className="error banner">
             {loadError} <button className="secondary" onClick={load}>Retry</button>
@@ -296,8 +397,11 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
         )}
         {view ? (
           <>
-            {narrow && <button className="secondary back" onClick={() => { setView(null); setChatOpen(false); }}>Back</button>}
-            <ListView state={state} kind={view} dispatch={dispatch} onOpen={openConversation} onJoined={open} />
+            {narrow && <button className="icon-btn back list-back" aria-label="Back" onClick={() => { setView(null); setChatOpen(false); }}><Icon name="back" /></button>}
+            {view === "people" ? <PeopleView state={state} onProfile={setProfileId} />
+              : view === "drafts" ? <DraftsView state={state} onOpen={openConversation} />
+              : view === "unreads" ? <UnreadsView state={state} dispatch={dispatch} onOpen={(id) => openConversation(id)} />
+              : <ListView state={state} kind={view as ListKind} dispatch={dispatch} onOpen={openConversation} onJoined={open} />}
           </>
         ) : current ? (
           <>
@@ -313,6 +417,8 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
                   <Icon name="chevron" size={16} />
                 </button>
               </h1>
+              <button className={`icon-btn star-btn${current.starred ? " on" : ""}`} aria-pressed={!!current.starred} aria-label={current.starred ? "Unstar" : "Star"}
+                title={current.starred ? "Remove from Starred" : "Add to Starred"} onClick={() => void star(current)}><Icon name="star" size={16} /></button>
               <div className="head-tools">
                 <button className="members" aria-label={`${current.memberIds.length} members`} onClick={() => setDetails("members")}>
                   <span className="faces" aria-hidden="true">
@@ -340,8 +446,9 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
               <button className="conv-tab" aria-haspopup="dialog" onClick={() => setDetails("pins")}><Icon name="pin" size={16} /> Pins</button>
               {state.me.features?.files && <button className="conv-tab" aria-haspopup="dialog" onClick={() => setDetails("files")}><Icon name="file" size={16} /> Files</button>}
             </div>
-            <MessageList key={current.id} state={state} conv={current} dispatch={dispatch} onEdit={setEditing} onReply={(m) => setThread({ convId: current.id, parentId: m.id })} />
-            <Composer key={`c${current.id}`} state={state} conv={current} dispatch={dispatch} editing={editing?.conversationId === current.id ? editing : null} onEdit={setEditing} />
+            <MessageList key={current.id} state={state} conv={current} dispatch={dispatch} onEdit={setEditing} onReply={(m) => setThread({ convId: current.id, parentId: m.id })}
+              editingId={editing?.conversationId === current.id ? editing.id : null} jumpTo={jumpTo} onJumped={() => setJumpTo(null)} />
+            <Composer key={`c${current.id}`} state={state} conv={current} dispatch={dispatch} editing={null} onEdit={setEditing} />
             <TypingIndicator state={state} conversationId={current.id} />
           </>
         ) : (
@@ -349,7 +456,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
         )}
       </main>
       {huddle && (
-        <Suspense fallback={<p className="huddle-dock" role="status">Connecting to the huddle…</p>}>
+        <Suspense fallback={<p className="huddle-dock" data-theme="dark" role="status">Connecting to the huddle…</p>}>
           <Huddle key={huddle.token} active={huddle} title={label(huddle.conversationId)} expanded={side === "huddle"}
             onExpand={() => setHuddleOpen(true)} onMinimize={() => setHuddleOpen(false)} onLeave={() => void leaveHuddle()} onError={setError} />
         </Suspense>
@@ -386,10 +493,20 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
         <ChannelBrowser joinedIds={new Set(state.conversations.keys())} onJoined={open} onClose={() => setDialog(null)} />
       )}
       {dialog === "prefs" && <Preferences onClose={() => setDialog(null)} />}
+      {dialog === "profile" && <ProfileDialog state={state} dispatch={dispatch} onClose={() => setDialog(null)} />}
+      {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
+      {dialog === "pause" && (
+        <WhenDialog title="Pause notifications" action="Pause" presets={pausePresets()} onClose={() => setDialog(null)} onPick={(at) => { setDialog(null); void pause(at); }} />
+      )}
+      {profileId !== null && (
+        <ProfileCard state={state} userId={profileId} onMessage={(id) => void messageUser(id)} onEdit={() => { setProfileId(null); setDialog("profile"); }} onClose={() => setProfileId(null)} />
+      )}
       {dialog === "groups" && <GroupsDialog state={state} dispatch={dispatch} onClose={() => setDialog(null)} />}
       {dialog === "switch" && <QuickSwitcher state={state} onOpen={open} onClose={() => setDialog(null)} />}
       {dialog === "channel" && <NewChannel onCreated={open} onClose={() => setDialog(null)} />}
       {dialog === "dm" && <NewDM me={state.me} users={[...state.users.values()]} onCreated={open} onClose={() => setDialog(null)} />}
     </div>
+    </OpenProfile.Provider>
+    </People.Provider>
   );
 }

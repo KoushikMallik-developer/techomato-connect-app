@@ -17,7 +17,9 @@ export type Conversation = {
   mentions?: number; // unread mentions of me
   notify?: "all" | "mentions" | "nothing";
   muted?: boolean;
+  starred?: boolean;
 };
+export type Preview = { id: number; url: string; title: string | null; description: string | null; site: string | null; image: boolean };
 export type Reaction = { emoji: string; count: number; userIds: number[] };
 export type Group = { id: number; handle: string; name: string; createdBy: number | null; memberIds: number[] };
 export type Thread = { parent: Message; replies: Message[] };
@@ -37,6 +39,7 @@ export type Message = {
   alsoInChannel?: boolean;
   reactions?: Reaction[];
   files?: FileInfo[];
+  preview?: Preview | null;
   fileIds?: number[]; // local only: uploads to attach when (re)sending
   pending?: "sending" | "failed"; // local only: id is 0 until the server copy arrives
 };
@@ -58,6 +61,7 @@ export type State = {
   huddles: Map<number, number[]>; // conversation id -> people in its huddle
   ring: { conversationId: number; fromUserId: number } | null; // an incoming call
   declined: { conversationId: number; userId: number } | null; // someone turned down my call
+  laterVersion: number; // bumped by scheduled-message and reminder events so open lists refetch
 };
 
 export type Action =
@@ -75,14 +79,16 @@ export type Action =
   | { type: "message/new"; message: Message } // live event: also bumps unread/lastMessageId
   | { type: "member"; conversationId: number; userId: number; joined: boolean }
   | { type: "typing"; conversationId: number; userId: number; until: number }
-  | { type: "read"; conversationId: number; lastReadId: number }
+  | { type: "read"; conversationId: number; lastReadId: number; unread?: number; mentions?: number } // counts are set by "mark unread"
   | { type: "thread"; parent: Message; replies: Message[] } // merge
   | { type: "message/patch"; message: Message } // a newer copy of a message, wherever it is shown
   | { type: "reaction"; messageId: number; emoji: string; userId: number; added: boolean }
   | { type: "groups"; groups: Group[] }
   | { type: "group"; group: Group }
   | { type: "group/removed"; id: number }
-  | { type: "prefs"; conversationId: number; notify: Conversation["notify"]; muted: boolean }
+  | { type: "prefs"; conversationId: number; notify: Conversation["notify"]; muted: boolean; starred?: boolean }
+  | { type: "user"; user: User } // a profile changed
+  | { type: "later" }
   | { type: "mention"; conversationId: number }
   | { type: "threadsSeen" }
   | { type: "pins" }
@@ -109,7 +115,16 @@ export const initialState = (me: Me): State => ({
   huddles: new Map(),
   ring: null,
   declined: null,
+  laterVersion: 0,
 });
+
+/** The status someone shows now: nothing once its "clear after" time has passed. */
+export function statusOf(u: User | undefined): { emoji: string; text: string } | null {
+  if (!u || (!u.statusEmoji && !u.statusText)) return null;
+  if (u.statusExpiresAt && new Date(u.statusExpiresAt).getTime() <= Date.now()) return null;
+  return { emoji: u.statusEmoji ?? "", text: u.statusText ?? "" };
+}
+export const pausedNow = (u: User) => !!u.pausedUntil && new Date(u.pausedUntil).getTime() > Date.now();
 
 /** Applies f to every shown copy of message `id`: channel lists, thread parents and replies. */
 function patchMessage(s: State, id: number, f: (m: Message) => Message): State {
@@ -168,6 +183,7 @@ export function reduce(s: State, a: Action): State {
         mentions: a.conversation.mentions ?? old?.mentions,
         notify: a.conversation.notify ?? old?.notify,
         muted: a.conversation.muted ?? old?.muted,
+        starred: a.conversation.starred ?? old?.starred,
       };
       return { ...s, conversations: new Map(s.conversations).set(c.id, c) };
     }
@@ -231,7 +247,7 @@ export function reduce(s: State, a: Action): State {
     case "read": {
       const c = s.conversations.get(a.conversationId);
       if (!c) return s;
-      return { ...s, conversations: new Map(s.conversations).set(c.id, { ...c, lastReadId: a.lastReadId, unread: 0, mentions: 0 }) };
+      return { ...s, conversations: new Map(s.conversations).set(c.id, { ...c, lastReadId: a.lastReadId, unread: a.unread ?? 0, mentions: a.mentions ?? 0 }) };
     }
     case "thread": {
       const old = s.threads.get(a.parent.id);
@@ -253,8 +269,14 @@ export function reduce(s: State, a: Action): State {
     case "prefs": {
       const c = s.conversations.get(a.conversationId);
       if (!c) return s;
-      return { ...s, conversations: new Map(s.conversations).set(c.id, { ...c, notify: a.notify, muted: a.muted }) };
+      return { ...s, conversations: new Map(s.conversations).set(c.id, { ...c, notify: a.notify, muted: a.muted, starred: a.starred ?? c.starred }) };
     }
+    case "user": {
+      const me = a.user.id === s.me.id ? { ...s.me, ...a.user } : s.me;
+      return { ...s, me, users: new Map(s.users).set(a.user.id, { ...s.users.get(a.user.id), ...a.user }) };
+    }
+    case "later":
+      return { ...s, laterVersion: s.laterVersion + 1 };
     case "mention": {
       const c = s.conversations.get(a.conversationId);
       if (!c || s.currentId === c.id) return s;

@@ -1,3 +1,7 @@
+import { useContext, useState } from "react";
+import { API } from "../api";
+import { People } from "../context";
+
 // Line icons, 24×24 stroke paths after Lucide (ISC licence). Always decorative: the button carries the name.
 const PATHS = {
   hash: "M4 9h16M4 15h16M10 3 8 21M16 3l-2 18",
@@ -38,6 +42,14 @@ const PATHS = {
   expand: "M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7",
   file: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6",
   message: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
+  star: "M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z",
+  list: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
+  olist: "M10 6h11M10 12h11M10 18h11M4 6h1v4M4 10h2M6 18H4c0-1 2-2 2-3s-1-1.5-2-1",
+  clock: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM12 6v6l4 2",
+  inbox: "M22 12h-6l-2 3h-4l-2-3H2M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.8 4H7.2a2 2 0 0 0-1.7 1.1z",
+  user: "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
+  download: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3",
+  keyboard: "M2 6h20v12H2zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8",
 } as const;
 
 export type IconName = keyof typeof PATHS;
@@ -51,8 +63,12 @@ export default function Icon({ name, size = 18 }: { name: IconName; size?: numbe
   );
 }
 
-/** Initials on a colour picked from the user id, like a profile picture placeholder. */
+/** The profile photo, or initials on a colour picked from the user id when there is none. */
 export function Avatar({ id, name, size = 36 }: { id: number; name: string; size?: number }) {
+  const photo = useContext(People).get(id)?.avatar;
+  const [broken, setBroken] = useState<string | null>(null); // the photo version that failed to load
+  if (photo && broken !== photo)
+    return <img className="avatar photo" src={`${API}/users/${id}/avatar?v=${encodeURIComponent(photo)}`} alt="" aria-hidden="true" width={size} height={size} onError={() => setBroken(photo)} />;
   const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "?";
   return (
     <span className="avatar" aria-hidden="true" style={{ width: size, height: size, fontSize: size * 0.4, background: `hsl(${(id * 47) % 360} 45% 42%)` }}>

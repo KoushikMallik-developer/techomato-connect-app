@@ -1,16 +1,25 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { conversationLabel, type Conversation, type State } from "../state";
-import type { ListKind } from "./ListView";
+import { conversationLabel, statusOf, type Conversation, type State } from "../state";
+import type { View } from "./ListView";
 import Icon, { Avatar } from "./Icon";
 import { useMenu } from "../a11y";
+import { useDrafts } from "../drafts";
 
 const canAskNotify = () => typeof Notification !== "undefined" && Notification.permission === "default";
+
+/** Conversations in sidebar order: Starred, then Channels, then Direct messages, each A–Z. Alt+↑/↓ walk this. */
+export function sidebarOrder(state: State): Conversation[] {
+  const all = [...state.conversations.values()].filter((c) => !c.archivedAt);
+  const label = (c: Conversation) => conversationLabel(c, state);
+  const az = (l: Conversation[]) => l.sort((a, b) => label(a).localeCompare(label(b)));
+  return [...az(all.filter((c) => c.starred)), ...az(all.filter((c) => !c.starred && c.kind === "channel")), ...az(all.filter((c) => !c.starred && c.kind === "dm"))];
+}
 
 /** The channel sidebar, as Slack's: workspace name, Threads, then collapsible Channels and Direct messages. */
 export default function Sidebar({ state, view, onView, onGroups, onSelect, onBrowse, onNewChannel, onNewDM }: {
   state: State;
-  view: ListKind | null;
-  onView: (v: ListKind) => void;
+  view: View | null;
+  onView: (v: View) => void;
   onGroups: () => void;
   onSelect: (id: number) => void;
   onBrowse: () => void;
@@ -18,14 +27,17 @@ export default function Sidebar({ state, view, onView, onGroups, onSelect, onBro
   onNewDM: () => void;
 }) {
   const [askable, setAskable] = useState(canAskNotify);
-  const [closed, setClosed] = useState({ channel: false, dm: false });
+  const [closed, setClosed] = useState({ starred: false, channel: false, dm: false });
+  const drafts = useDrafts();
+  const drafted = new Set(drafts.filter((d) => !d.parentId).map((d) => d.convId));
   const [adding, setAdding] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
   useMenu(menu, adding, () => setAdding(false));
 
-  const all = [...state.conversations.values()].filter((c) => !c.archivedAt);
+  const order = sidebarOrder(state);
   const label = (c: Conversation) => conversationLabel(c, state);
-  const sorted = (kind: Conversation["kind"]) => all.filter((c) => c.kind === kind).sort((a, b) => label(a).localeCompare(label(b)));
+  const sorted = (kind: "starred" | Conversation["kind"]) => order.filter((c) => (kind === "starred" ? c.starred : !c.starred && c.kind === kind));
+  const unreadCount = order.filter((c) => c.unread > 0 && !c.muted).length;
 
   function item(c: Conversation) {
     const other = c.kind === "dm" ? c.memberIds.find((id) => id !== state.me.id) : undefined;
@@ -43,6 +55,10 @@ export default function Sidebar({ state, view, onView, onGroups, onSelect, onBro
             </span>
           ) : <Icon name={c.isPrivate ? "lock" : "hash"} size={16} />}
           <span className="name">{label(c)}</span>
+          {other !== undefined && statusOf(state.users.get(other))?.emoji && (
+            <span className="status-emoji" aria-hidden="true">{statusOf(state.users.get(other))!.emoji}</span>
+          )}
+          {drafted.has(c.id) && !selected && <span className="draft-mark" role="img" aria-label="draft"><Icon name="edit" size={14} /></span>}
           {huddlers > 0 && (
             <span className="huddle-mark" role="img" aria-label={`huddle with ${huddlers}`}><Icon name="headphones" size={14} /></span>
           )}
@@ -56,7 +72,7 @@ export default function Sidebar({ state, view, onView, onGroups, onSelect, onBro
     );
   }
 
-  const section = (kind: "channel" | "dm", title: string, extra: ReactNode) => (
+  const section = (kind: "starred" | "channel" | "dm", title: string, extra: ReactNode) => (
     <div className="section">
       <h2>
         <button className="section-toggle" aria-expanded={!closed[kind]} onClick={() => setClosed((s) => ({ ...s, [kind]: !s[kind] }))}>
@@ -83,12 +99,24 @@ export default function Sidebar({ state, view, onView, onGroups, onSelect, onBro
         )}
         <ul>
           <li>
+            <button className={`conv${view === "unreads" ? " selected" : ""}${unreadCount ? " unread" : ""}`} aria-current={view === "unreads" ? "true" : undefined} onClick={() => onView("unreads")}>
+              <Icon name="inbox" size={16} /><span className="name">All unreads</span>
+            </button>
+          </li>
+          <li>
             <button className={`conv${view === "threads" ? " selected" : ""}${state.threadsUnread ? " unread" : ""}`} aria-current={view === "threads" ? "true" : undefined} onClick={() => onView("threads")}>
               <Icon name="threads" size={16} /><span className="name">Threads</span>
             </button>
           </li>
+          <li>
+            <button className={`conv${view === "drafts" ? " selected" : ""}`} aria-current={view === "drafts" ? "true" : undefined} onClick={() => onView("drafts")}>
+              <Icon name="send" size={16} /><span className="name">Drafts &amp; sent</span>
+              {drafts.length > 0 && <span className="count muted" aria-label={`${drafts.length} drafts`}>{drafts.length}</span>}
+            </button>
+          </li>
           <li><button className="conv" onClick={onGroups}><Icon name="people" size={16} /><span className="name">People groups</span></button></li>
         </ul>
+        {sorted("starred").length > 0 && section("starred", "Starred", null)}
         {section("channel", "Channels", (
           <div className="add-wrap" ref={menu}>
             <button className="conv add" aria-haspopup="menu" aria-expanded={adding} onClick={() => setAdding((v) => !v)}>

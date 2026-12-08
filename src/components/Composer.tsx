@@ -8,6 +8,11 @@ import { conversationLabel, type Action, type Conversation, type Message, type S
 import { formatSize, uploadFile, type FileInfo } from "../upload";
 import Icon, { type IconName } from "./Icon";
 import EmojiPicker from "./EmojiPicker";
+import WhenDialog from "./WhenDialog";
+import { getDraft, setDraft } from "../drafts";
+import { loadEmoji, searchEmoji } from "../emoji";
+import { schedulePresets, whenText } from "../context";
+import { useMenu } from "../a11y";
 
 // One send at a time: the server numbers messages as they arrive, so parallel sends could reach others out of order.
 let sending: Promise<void> = Promise.resolve();
@@ -27,7 +32,7 @@ export function sendMessage(dispatch: Dispatch<Action>, conv: Conversation, mess
   return sending;
 }
 
-type Option = { label: string; token: string; note?: string };
+type Option = { label: string; token: string; note?: string; emoji?: boolean };
 type Upload = { key: string; name: string; size: number; progress: number; file?: FileInfo; error?: string; ctl: AbortController };
 const MAX_FILES = 10;
 const TOKEN = /<@\d{1,15}>|<!(?:here|channel)>|<!group:\d{1,15}>/g;
@@ -40,11 +45,30 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
   onEdit: (m: Message | null) => void;
   parentId?: number; // set in a thread: sends replies
 }) {
-  const [text, setText] = useState("");
+  // An unsent draft comes back with the box; editing a message never touches drafts.
+  const [draft] = useState(() => (editing ? null : getDraft(conv.id, parentId)));
+  const [text, setText] = useState(draft?.text ?? "");
   const [error, setError] = useState("");
+  const [note, setNote] = useState("");
   const [alsoInChannel, setAlsoInChannel] = useState(false);
-  const [picks, setPicks] = useState(() => new Map<string, string>()); // "@Asha Rao" -> "<@2>"
+  const [picks, setPicks] = useState(() => new Map<string, string>(draft?.picks ?? [])); // "@Asha Rao" -> "<@2>"
+  const loadedDraft = useRef(true);
+  useEffect(() => {
+    // Written only after a change, so loading never replaces a saved draft with an empty box.
+    if (loadedDraft.current) return void (loadedDraft.current = false);
+    if (!editing) setDraft(conv.id, parentId, text, [...picks]);
+  }, [text, picks]); // eslint-disable-line react-hooks/exhaustive-deps
   const [query, setQuery] = useState<string | null>(null);
+  const [emojiQuery, setEmojiQuery] = useState<string | null>(null);
+  const [emojiHits, setEmojiHits] = useState<Option[]>([]);
+  useEffect(() => {
+    if (emojiQuery === null) return setEmojiHits([]);
+    let live = true;
+    loadEmoji().then((all) => {
+      if (live) setEmojiHits(searchEmoji(all, emojiQuery, 8).map((e) => ({ label: `:${e.codes[0] ?? e.name.replace(/\W+/g, "_")}:`, token: e.char, note: e.name, emoji: true })));
+    }, () => {});
+    return () => void (live = false);
+  }, [emojiQuery]);
   const [sel, setSel] = useState(0);
   const [uploads, setUploads] = useState<Upload[]>([]);
   const picker = useRef<HTMLInputElement>(null);
@@ -76,7 +100,7 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
   for (const u of state.users.values()) nameCount.set(u.displayName, (nameCount.get(u.displayName) ?? 0) + 1);
   const personLabel = (u: { displayName: string; email: string }) =>
     `@${u.displayName}${(nameCount.get(u.displayName) ?? 0) > 1 ? ` (${u.email.split("@")[0]})` : ""}`;
-  const options: Option[] = query === null ? [] : [
+  const options: Option[] = query === null ? emojiHits : [
     ...(conv.kind === "channel" ? ["here", "channel"].filter((s) => s.startsWith(q)).map((s) => ({ label: `@${s}`, token: `<!${s}>`, note: s === "here" ? "people online" : "everyone here" })) : []),
     ...[...state.users.values()]
       .filter((u) => !u.deactivatedAt && (u.displayName.toLowerCase().includes(q) || u.email.toLowerCase().startsWith(q)))
@@ -88,6 +112,13 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
   function choose(o: Option) {
     const el = box.current!;
     const at = el.selectionStart ?? text.length;
+    if (o.emoji) {
+      const before = text.slice(0, at).replace(/:[\w+-]*$/, o.token);
+      caret.current = before.length;
+      setText(before + text.slice(at));
+      setEmojiQuery(null);
+      return;
+    }
     const before = text.slice(0, at).replace(/@[^\s@]*$/, `${o.label} `);
     caret.current = before.length;
     setText(before + text.slice(at));
@@ -139,11 +170,12 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
     setText(text.slice(0, a) + before + inner + after + text.slice(b));
     el?.focus();
   }
-  function quote() {
+  /** Starts the line with a marker: "> " for a quote, "- " or "1. " for a list. */
+  function linePrefix(mark: string) {
     const a = box.current?.selectionStart ?? text.length;
     const start = text.lastIndexOf("\n", a - 1) + 1;
-    caret.current = a + 2;
-    setText(text.slice(0, start) + "> " + text.slice(start));
+    caret.current = a + mark.length;
+    setText(text.slice(0, start) + mark + text.slice(start));
     box.current?.focus();
   }
   function mention() {
@@ -156,6 +188,25 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
     <button type="button" className="icon-btn" aria-label={name} title={name} onMouseDown={(e) => e.preventDefault()} onClick={run}><Icon name={icon} size={16} /></button>
   );
 
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [customTime, setCustomTime] = useState(false);
+  const sendMenu = useRef<HTMLSpanElement>(null);
+  useMenu(sendMenu, scheduleOpen, () => setScheduleOpen(false));
+  /** Sends the box's text later; the server keeps it until then (see Drafts & sent). */
+  async function schedule(at: Date) {
+    const body = toTokens(text.trim());
+    if (!body) return;
+    setError("");
+    try {
+      await api("POST", `/conversations/${conv.id}/scheduled`, { body, sendAt: at.toISOString(), ...(parentId ? { parentId } : {}) });
+      clear();
+      setNote(`Scheduled for ${whenText(at)}. See it in Drafts & sent.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not schedule the message");
+    }
+  }
+
+  const replying = useRef(false);
   async function submit() {
     const body = toTokens(text.trim());
     if (uploads.some((u) => !u.file && !u.error)) return setError("Wait for the uploads to finish");
@@ -177,6 +228,8 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
     }
     if (parentId) {
       // Replies are not shown before the server confirms them; on failure the text stays for another try.
+      if (replying.current) return; // a second Enter before the answer would send it twice
+      replying.current = true;
       try {
         const message = await api<Message>("POST", `/conversations/${conv.id}/messages`, { body, clientId: crypto.randomUUID(), parentId, alsoInChannel, fileIds });
         dispatch({ type: "message/new", message });
@@ -185,6 +238,8 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
         setAlsoInChannel(false);
       } catch (e) {
         setError(e instanceof Error ? e.message : "Could not send the reply");
+      } finally {
+        replying.current = false;
       }
       return;
     }
@@ -210,6 +265,7 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
       }
       if (e.key === "Escape") {
         setQuery(null);
+        setEmojiQuery(null);
         return;
       }
     }
@@ -241,10 +297,10 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
       }}>
       {error && <p role="alert" className="error">{error}</p>}
       {options.length > 0 && (
-        <ul id={listId} role="listbox" aria-label="People and groups" className="suggest">
+        <ul id={listId} role="listbox" aria-label={options[0]?.emoji ? "Emoji" : "People and groups"} className="suggest">
           {options.map((o, n) => (
             <li key={o.token} id={`${listId}${n}`} role="option" aria-selected={n === at} onMouseDown={(e) => { e.preventDefault(); choose(o); }}>
-              {o.label}{o.note && <span className="muted"> — {o.note}</span>}
+              {o.emoji && <span className="suggest-emoji" aria-hidden="true">{o.token}</span>}{o.label}{o.note && <span className="muted"> — {o.note}</span>}
             </li>
           ))}
         </ul>
@@ -258,7 +314,10 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
             <span className="sep" />
             {tool("Link", "link", () => format("[", "](https://)", "link text"))}
             <span className="sep" />
-            {tool("Blockquote", "quote", quote)}
+            {tool("Bulleted list", "list", () => linePrefix("- "))}
+            {tool("Numbered list", "olist", () => linePrefix("1. "))}
+            <span className="sep" />
+            {tool("Blockquote", "quote", () => linePrefix("> "))}
             {tool("Code", "code", () => format("`", "`"))}
             {tool("Code block", "codeblock", () => format("```\n", "\n```"))}
           </div>
@@ -284,13 +343,17 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
             e.preventDefault();
             addFiles([...e.clipboardData.files]);
           }
-        }} aria-label={`Message ${label}`} rows={1} value={text}
+        }} aria-label={editing ? "Edit message" : `Message ${label}`} rows={1} value={text}
           aria-autocomplete="list" aria-controls={options.length ? listId : undefined} aria-activedescendant={options.length ? `${listId}${at}` : undefined}
           onChange={(e) => {
             setText(e.target.value);
-            const m = /(?:^|\s)@([^\s@]{0,30})$/.exec(e.target.value.slice(0, e.target.selectionStart ?? e.target.value.length));
+            const before = e.target.value.slice(0, e.target.selectionStart ?? e.target.value.length);
+            const m = /(?:^|\s)@([^\s@]{0,30})$/.exec(before);
             setQuery(m ? m[1] : null);
+            const em = /(?:^|\s):([\w+-]{2,30})$/.exec(before); // ":smi" suggests 😄 and friends
+            setEmojiQuery(em && !m ? em[1] : null);
             setSel(0);
+            setNote("");
             if (e.target.value && !editing && !parentId) sendTyping(conv.id);
           }} onKeyDown={onKeyDown} />
         <div className="composer-tools">
@@ -316,11 +379,26 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
               <button type="button" className="small" onClick={() => void submit()}>Save</button>
             </span>
           ) : (
-            <button type="button" className={`send${text.trim() || uploads.length ? " ready" : ""}`} aria-label="Send" title="Send now (Enter)"
-              disabled={!text.trim() && !uploads.length} onClick={() => void submit()}><Icon name="send" size={16} /></button>
+            <span className={`send-group${text.trim() || uploads.length ? " ready" : ""}`} ref={sendMenu}>
+              <button type="button" className="send" aria-label="Send" title="Send now (Enter)"
+                disabled={!text.trim() && !uploads.length} onClick={() => void submit()}><Icon name="send" size={16} /></button>
+              <button type="button" className="send-more" aria-label="Schedule for later" title="Schedule for later" aria-haspopup="menu" aria-expanded={scheduleOpen}
+                disabled={!text.trim() || uploads.length > 0} onClick={() => setScheduleOpen((v) => !v)}><Icon name="chevron" size={14} /></button>
+              {scheduleOpen && (
+                <div className="menu schedule-menu" role="menu">
+                  <p className="menu-title">Schedule message</p>
+                  {schedulePresets().map((p) => (
+                    <button key={p.label} role="menuitem" onClick={() => { setScheduleOpen(false); void schedule(p.at); }}>{p.label}</button>
+                  ))}
+                  <button role="menuitem" onClick={() => { setScheduleOpen(false); setCustomTime(true); }}>Custom time…</button>
+                </div>
+              )}
+            </span>
           )}
         </div>
       </div>
+      {note && <p role="status" className="muted composer-note">{note}</p>}
+      {customTime && <WhenDialog title="Schedule message" action="Schedule message" presets={schedulePresets()} onClose={() => setCustomTime(false)} onPick={(d) => { setCustomTime(false); void schedule(d); }} />}
       {parentId && conv.kind === "channel" && !editing && (
         <label className="check also">
           <input type="checkbox" checked={alsoInChannel} onChange={(e) => setAlsoInChannel(e.target.checked)} /> Also send to #{conv.name}

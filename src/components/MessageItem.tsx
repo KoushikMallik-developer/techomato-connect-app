@@ -1,9 +1,11 @@
-import { useRef, useState, type Dispatch } from "react";
-import { api } from "../api";
+import { useContext, useRef, useState, type Dispatch } from "react";
+import { api, API } from "../api";
 import { renderMarkdown } from "../markdown";
 import { namesFor } from "../notify";
-import type { Action, Conversation, Message, State } from "../state";
-import { sendMessage } from "./Composer";
+import { statusOf, type Action, type Conversation, type Message, type State } from "../state";
+import { OpenProfile, remindPresets, whenText } from "../context";
+import Composer, { sendMessage } from "./Composer";
+import WhenDialog from "./WhenDialog";
 import EmojiPicker from "./EmojiPicker";
 import Attachments from "./Attachments";
 import Icon, { Avatar } from "./Icon";
@@ -20,17 +22,22 @@ const ago = (iso: string) => {
 };
 
 /** One message with its reactions, thread summary and actions; used by every message list. */
-export default function MessageItem({ state, m, conv, dispatch, grouped = false, onEdit, onReply, context, inThread = false }: {
+export default function MessageItem({ state, m, conv, dispatch, grouped = false, onEdit, onReply, context, inThread = false, editing = false, highlight = false }: {
   state: State;
   m: Message;
   conv?: Conversation;
   dispatch: Dispatch<Action>;
   grouped?: boolean;
-  onEdit?: (m: Message) => void;
+  onEdit?: (m: Message | null) => void;
   onReply?: (m: Message) => void;
   context?: string; // conversation name, shown in search and other cross-conversation lists
   inThread?: boolean;
+  editing?: boolean; // shows the message's own editor in place of its text
+  highlight?: boolean; // opened from a link to this message
 }) {
+  const openProfile = useContext(OpenProfile);
+  const [reminding, setReminding] = useState(false);
+  const status = statusOf(state.users.get(m.userId));
   const [error, setError] = useState("");
   const [picking, setPicking] = useState(false);
   const [note, setNote] = useState("");
@@ -69,27 +76,48 @@ export default function MessageItem({ state, m, conv, dispatch, grouped = false,
   const repliers = [...new Set(m.replyUserIds ?? [])].slice(0, 4);
 
   return (
-    <div className={`message${m.pending ? " pending" : ""}${more || picking ? " active" : ""}`} data-grouped={grouped && !context} tabIndex={-1}
+    <div className={`message${m.pending ? " pending" : ""}${more || picking ? " active" : ""}${highlight ? " highlight" : ""}${editing ? " editing" : ""}`}
+      data-grouped={grouped && !context} data-id={m.id || undefined} tabIndex={-1}
       onFocus={() => setFocused(true)} onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setFocused(false)}>
       <div className="gutter">
         {grouped && !context
           ? <time className="hover-time" dateTime={m.createdAt} title={time(m.createdAt)}>{clock(m.createdAt)}</time>
-          : <Avatar id={m.userId} name={who} />}
+          : <button type="button" className="avatar-btn" tabIndex={tab} aria-label={`${who}'s profile`} onClick={() => openProfile(m.userId)}><Avatar id={m.userId} name={who} /></button>}
       </div>
       <div className="content">
       {(!grouped || context) && (
         <div className="meta">
-          <strong className="author">{who}</strong> <time dateTime={m.createdAt}>{time(m.createdAt)}</time>
+          <button type="button" className="author" tabIndex={tab} onClick={() => openProfile(m.userId)}>{who}</button>
+          {status?.emoji && <span className="status-emoji" title={status.text || undefined} aria-label={`status: ${status.emoji} ${status.text}`.trim()}>{status.emoji}</span>}
+          {" "}<time dateTime={m.createdAt}>{time(m.createdAt)}</time>
           {context && <span className="muted"> in {context}</span>}
           {m.parentId && !inThread && <span className="muted"> · reply in thread</span>}
         </div>
       )}
       {m.deletedAt ? (
         <p className="muted"><em>This message was deleted</em></p>
+      ) : editing && conv && onEdit ? (
+        <Composer state={state} conv={conv} dispatch={dispatch} editing={m} onEdit={onEdit} parentId={m.parentId ?? undefined} />
       ) : (
         <>
           {m.body && <div className="body">{renderMarkdown(m.body, namesFor(state))}{m.editedAt && <span className="edited"> (edited)</span>}</div>}
           <Attachments files={m.files ?? []} />
+          {m.preview && (
+            <div className="preview-card">
+              <div className="preview-text">
+                {m.preview.site && <strong className="site">{m.preview.site}</strong>}
+                {m.preview.title && <a className="title" href={m.preview.url} target="_blank" rel="noopener noreferrer">{m.preview.title}</a>}
+                {m.preview.description && <p>{m.preview.description}</p>}
+              </div>
+              {m.preview.image && <img src={`${API}/previews/${m.preview.id}/image`} alt="" loading="lazy" />}
+              {mine && live && (
+                <button type="button" className="icon-btn remove-preview" tabIndex={tab} aria-label="Remove preview" title="Remove preview"
+                  onClick={() => void run(async () => { dispatch({ type: "message/patch", message: await api<Message>("DELETE", `/messages/${m.id}/preview`) }); }, "Could not remove the preview")}>
+                  <Icon name="close" size={14} />
+                </button>
+              )}
+            </div>
+          )}
         </>
       )}
       {m.pending === "failed" && conv && (
@@ -139,12 +167,26 @@ export default function MessageItem({ state, m, conv, dispatch, grouped = false,
           <button tabIndex={tab} className="icon-btn" title="Save for later" aria-label={`Save ${label}`} onClick={() => void run(async () => { await api("PUT", `/saved/${m.id}`); flash("Saved for later"); }, "Could not save")}><Icon name="bookmark" /></button>
           <button tabIndex={tab} className="icon-btn" title="More actions" aria-label={`More actions for ${label}`} aria-haspopup="menu" aria-expanded={more} onClick={() => setMore((v) => !v)}><Icon name="dots" /></button>
           {more && (
-            <div className="menu message-menu" role="menu">
+            <div className="menu message-menu" role="menu" onClick={(e) => e.target === e.currentTarget && setMore(false)}>
+              <button role="menuitem" onClick={() => { setMore(false); void run(async () => {
+                const hash = m.parentId && !m.alsoInChannel ? `#/c/${m.conversationId}/t/${m.parentId}` : `#/c/${m.conversationId}/m/${m.id}`;
+                await navigator.clipboard.writeText(`${location.origin}${location.pathname}${hash}`);
+                flash("Link copied");
+              }, "Could not copy the link"); }}>Copy link</button>
+              {conv && !inThread && (!m.parentId || m.alsoInChannel) && (
+                <button role="menuitem" onClick={() => { setMore(false); void run(async () => {
+                  const c = await api<Conversation>("POST", `/conversations/${m.conversationId}/unread`, { messageId: m.id });
+                  dispatch({ type: "read", conversationId: c.id, lastReadId: c.lastReadId ?? 0, unread: c.unread, mentions: c.mentions ?? 0 });
+                  flash("Marked unread");
+                }, "Could not mark unread"); }}>Mark unread</button>
+              )}
+              <button role="menuitem" onClick={() => { setMore(false); setReminding(true); }}>Remind me about this</button>
+              <hr />
               <button role="menuitem" aria-label={`Pin ${label}`} onClick={() => { setMore(false); void run(async () => { await api("PUT", `/conversations/${m.conversationId}/pins/${m.id}`); flash("Pinned to this conversation"); }, "Could not pin"); }}>Pin to this conversation</button>
               {mine && onEdit && <button role="menuitem" aria-label={`Edit ${label}`} onClick={() => { setMore(false); onEdit(m); }}>Edit message</button>}
               {canDelete && <hr />}
               {canDelete && (
-                <button role="menuitem" className="danger-item" aria-label={`Delete ${label}`} onClick={() => { setMore(false); void run(async () => {
+                <button role="menuitem" className="danger-item" aria-label={`Delete ${label}`} onClick={() => { setMore(false); if (!confirm("Delete this message? This can't be undone.")) return; void run(async () => {
                   const gone = await api<Message>("DELETE", `/messages/${m.id}`);
                   dispatch(gone.parentId && !gone.alsoInChannel ? { type: "message/patch", message: gone } : { type: "messageEdited", conversationId: m.conversationId, message: gone });
                 }, "Could not delete the message"); }}>Delete message</button>
@@ -153,6 +195,10 @@ export default function MessageItem({ state, m, conv, dispatch, grouped = false,
           )}
           {picking && <EmojiPicker onPick={(e) => void react(e, true)} onClose={() => setPicking(false)} />}
         </span>
+      )}
+      {reminding && (
+        <WhenDialog title="Remind me about this" action="Set reminder" presets={remindPresets()} onClose={() => setReminding(false)}
+          onPick={(at) => { setReminding(false); void run(async () => { await api("POST", `/messages/${m.id}/remind`, { at: at.toISOString() }); flash(`I'll remind you ${whenText(at)}`); }, "Could not set the reminder"); }} />
       )}
     </div>
   );

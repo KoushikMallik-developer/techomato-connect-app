@@ -8,12 +8,17 @@ const PAGE = 50;
 const GROUP_MS = 5 * 60 * 1000;
 const day = (iso: string) => new Date(iso).toDateString();
 
-export default function MessageList({ state, conv, dispatch, onEdit, onReply }: {
+const JUMP_PAGES = 20; // a link to a message loads at most 1,000 older messages to find it
+
+export default function MessageList({ state, conv, dispatch, onEdit, onReply, editingId = null, jumpTo = null, onJumped }: {
   state: State;
   conv: Conversation;
   dispatch: Dispatch<Action>;
-  onEdit: (m: Message) => void;
+  onEdit: (m: Message | null) => void;
   onReply: (m: Message) => void;
+  editingId?: number | null;
+  jumpTo?: number | null; // a message to scroll to and highlight, from a link
+  onJumped?: () => void;
 }) {
   const list = state.messages.get(conv.id) ?? [];
   const [hasMore, setHasMore] = useState(true);
@@ -39,24 +44,31 @@ export default function MessageList({ state, conv, dispatch, onEdit, onReply }: 
   }, [conv.id, dispatch]);
   useEffect(() => void fetchPage(), [fetchPage]);
 
-  // Mark read once messages are shown.
+  // Mark read once messages are shown: not while the tab is hidden, as in Slack; on coming back, then.
+  const [visible, setVisible] = useState(() => !document.hidden);
+  useEffect(() => {
+    const onChange = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onChange);
+    return () => document.removeEventListener("visibilitychange", onChange);
+  }, []);
   const newest = list.reduce((n, m) => (m.pending ? n : Math.max(n, m.id)), 0);
   useEffect(() => {
     const c = latest.current;
-    if (!newest || newest <= (c.lastReadId ?? 0)) return;
+    if (!visible || !newest || newest <= (c.lastReadId ?? 0)) return;
     api("POST", `/conversations/${c.id}/read`, { lastReadId: newest }).then(
       () => dispatch({ type: "conversation", conversation: { ...latest.current, unread: 0, lastReadId: newest } }),
       () => {}, // read marker is best-effort; it is retried when a newer message arrives
     );
-  }, [newest, dispatch]);
+  }, [newest, visible, dispatch]);
 
   // Stick to the bottom for new entries; keep position when older history is prepended.
   const last = list[list.length - 1];
   const lastKey = last?.clientId ?? last?.id;
+  const atBottom = useRef(true); // someone reading older messages keeps their place
   useLayoutEffect(() => {
     const el = box.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [lastKey]);
+    if (el && (atBottom.current || last?.userId === state.me.id)) el.scrollTop = el.scrollHeight;
+  }, [lastKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     const el = box.current;
     if (el && prevHeight.current) {
@@ -66,12 +78,51 @@ export default function MessageList({ state, conv, dispatch, onEdit, onReply }: 
   }, [list[0]?.id]);
 
   const oldest = list.find((m) => !m.pending)?.id;
+
+  // A link to a message: page back until it is loaded, then scroll to it and highlight it for a moment.
+  const [lit, setLit] = useState<number | null>(null);
+  const jumpPages = useRef(0);
+  const has = jumpTo !== null && list.some((m) => m.id === jumpTo);
+  useEffect(() => {
+    if (jumpTo === null || !loaded) return;
+    if (has) {
+      box.current?.querySelector<HTMLElement>(`[data-id="${jumpTo}"]`)?.scrollIntoView?.({ block: "center" });
+      setLit(jumpTo);
+      onJumped?.();
+      const t = setTimeout(() => setLit(null), 3000);
+      return () => clearTimeout(t);
+    }
+    if (hasMore && oldest && jumpPages.current < JUMP_PAGES) {
+      jumpPages.current++;
+      void fetchPage(oldest);
+    } else {
+      setError("That message is too far back, or was deleted.");
+      onJumped?.();
+    }
+  }, [jumpTo, loaded, has, oldest]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Esc in the messages marks the conversation read, as in Slack.
+  const markRead = () => {
+    if (!newest) return;
+    api("POST", `/conversations/${conv.id}/read`, { lastReadId: newest }).then(
+      () => dispatch({ type: "read", conversationId: conv.id, lastReadId: newest }),
+      () => {},
+    );
+  };
   const name = conv.kind === "channel" ? `#${conv.name}` : conversationLabel(conv, state);
   let marked = false;
 
   return (
-    <div className="messages" role="log" aria-label={`Messages in ${name}`} ref={box} tabIndex={0} onKeyDown={onMessagesKeyDown} aria-busy={!loaded}
-      onScroll={(e) => { if (e.currentTarget.scrollTop === 0 && hasMore && oldest) void fetchPage(oldest); }}>
+    <div className="messages" role="log" aria-label={`Messages in ${name}`} ref={box} tabIndex={0} aria-busy={!loaded}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && !(e.target as HTMLElement).closest("textarea, input, [role=menu], [role=dialog]")) markRead();
+        onMessagesKeyDown(e);
+      }}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        if (el.scrollTop === 0 && hasMore && oldest) void fetchPage(oldest);
+      }}>
       {error && (
         <p role="alert" className="error">
           {error} <button onClick={() => void fetchPage()}>Retry</button>
@@ -95,7 +146,8 @@ export default function MessageList({ state, conv, dispatch, onEdit, onReply }: 
           <Fragment key={m.clientId ?? m.id}>
             {newDay && <div className="day" role="separator"><span>{new Date(m.createdAt).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</span></div>}
             {showNew && <div className="newline" role="separator">New messages</div>}
-            <MessageItem state={state} m={m} conv={conv} dispatch={dispatch} grouped={grouped} onEdit={onEdit} onReply={onReply} />
+            <MessageItem state={state} m={m} conv={conv} dispatch={dispatch} grouped={grouped} onEdit={onEdit} onReply={onReply}
+              editing={!m.pending && m.id === editingId} highlight={m.id === lit} />
           </Fragment>
         );
       })}

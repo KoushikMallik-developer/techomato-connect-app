@@ -35,3 +35,26 @@ it("renders italic, strike, inline code, quotes and code blocks", () => {
   expect(screen.getByText("q").closest("blockquote")).toBeTruthy();
   expect(screen.getByText("**not bold**").closest("pre")).toBeTruthy();
 });
+
+it("lines starting with - or 1. become lists; *bold* at a line start does not", () => {
+  const { container } = show("Plan:\n- one\n- **two**\n3. three\n4. four\n*just italic*");
+  expect([...container.querySelectorAll("ul li")].map((l) => l.textContent)).toEqual(["one", "two"]);
+  expect(container.querySelector("ol")?.getAttribute("start")).toBe("3");
+  expect([...container.querySelectorAll("ol li")].map((l) => l.textContent)).toEqual(["three", "four"]);
+  expect(screen.getByText("just italic").tagName).toBe("EM");
+});
+
+it("a bare address keeps a closing bracket that belongs to it", () => {
+  const { container } = show("(see https://en.wikipedia.org/wiki/Mercury_(planet)).");
+  expect(container.querySelector("a")?.getAttribute("href")).toBe("https://en.wikipedia.org/wiki/Mercury_(planet)");
+  expect(container.textContent).toBe("(see https://en.wikipedia.org/wiki/Mercury_(planet)).");
+});
+
+it("bare web addresses become links, without the sentence's full stop", () => {
+  const { container } = show("See https://example.com/a?b=1. Or javascript:alert(1)");
+  const a = container.querySelector("a")!;
+  expect(a.getAttribute("href")).toBe("https://example.com/a?b=1");
+  expect(a.getAttribute("rel")).toContain("noopener");
+  expect(container.querySelectorAll("a")).toHaveLength(1);
+  expect(container.textContent).toBe("See https://example.com/a?b=1. Or javascript:alert(1)");
+});

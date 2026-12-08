@@ -2,13 +2,17 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type FormEvent
 import { api } from "../api";
 import { conversationLabel, type Action, type Conversation, type Message, type State } from "../state";
 import MessageItem from "./MessageItem";
+import Icon from "./Icon";
 import { onMessagesKeyDown } from "../a11y";
+import { whenText } from "../context";
 
 /** The plain words of a search, without filters like in:#x, from:@y, before:, after:, has:. */
 export const searchWords = (q: string) =>
   q.toLowerCase().split(/\s+/).filter((w) => w && !/^(in|from|before|after|has):/.test(w)).map((w) => w.replace(/^["']|["']$/g, "")).filter(Boolean);
 
 export type ListKind = "threads" | "mentions" | "saved" | "search";
+/** Everything the middle pane can show instead of a conversation. */
+export type View = ListKind | "people" | "drafts" | "unreads";
 const TITLES: Record<ListKind, string> = { threads: "Threads", mentions: "Activity", saved: "Later", search: "Search" };
 const EMPTY: Record<ListKind, string> = {
   threads: "Threads you follow show up here.",
@@ -16,7 +20,8 @@ const EMPTY: Record<ListKind, string> = {
   saved: "Save messages from their toolbar to come back to them later.",
   search: "",
 };
-type Entry = { message: Message; unread?: number };
+type Entry = { message: Message; unread?: number; note?: string };
+type Reminder = { id: number; remindAt: string; doneAt: string | null; message: Message };
 
 /** Messages from many conversations: followed threads, mentions of me, saved items or search results. */
 export default function ListView({ state, kind, dispatch, onOpen, onJoined, initialQuery = "" }: {
@@ -68,7 +73,14 @@ export default function ListView({ state, kind, dispatch, onOpen, onJoined, init
         if (!q.trim()) return setEntries([]);
         list = (await api<{ messages: Message[] }>("GET", `/search?q=${encodeURIComponent(q)}${before ? `&before=${before}` : ""}`)).messages.map((message) => ({ message }));
         setMore(list.length === 20);
-      } else list = (await api<Message[]>("GET", kind === "mentions" ? "/mentions" : "/saved")).map((message) => ({ message }));
+      } else if (kind === "mentions") {
+        // Activity: reminders that went off, then mentions of me.
+        const [mentions, reminders] = await Promise.all([api<Message[]>("GET", "/mentions"), api<Reminder[]>("GET", "/reminders").catch(() => [])]);
+        list = [
+          ...reminders.filter((r) => r.doneAt).map((r) => ({ message: r.message, note: `Reminder from ${whenText(r.remindAt)}` })),
+          ...mentions.map((message) => ({ message })),
+        ];
+      } else list = (await api<Message[]>("GET", "/saved")).map((message) => ({ message }));
       setEntries((old) => (before && old ? [...old, ...list] : list));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not load");
@@ -81,6 +93,13 @@ export default function ListView({ state, kind, dispatch, onOpen, onJoined, init
     else setEntries([]);
     if (kind === "threads") dispatch({ type: "threadsSeen" });
   }, [kind, initialQuery, fetchList, dispatch]);
+  // A reminder going off shows up in Activity at once.
+  const laterSeen = useRef(state.laterVersion);
+  useEffect(() => {
+    if (kind !== "mentions" || laterSeen.current === state.laterVersion) return;
+    laterSeen.current = state.laterVersion;
+    void fetchList("");
+  }, [kind, state.laterVersion, fetchList]);
 
   const join = async (conversationId: number) => {
     try {
@@ -108,11 +127,12 @@ export default function ListView({ state, kind, dispatch, onOpen, onJoined, init
       <div className="messages" tabIndex={0} onKeyDown={onMessagesKeyDown} ref={results}>
         {entries === null && <p className="muted">Loading…</p>}
         {entries?.length === 0 && <p className="muted">{kind === "search" ? (query.trim() ? "No messages match." : "Type what you're looking for.") : EMPTY[kind]}</p>}
-        {entries?.map(({ message: m, unread }) => {
+        {entries?.map(({ message: m, unread, note }) => {
           const c = state.conversations.get(m.conversationId);
           const where = c ? (c.kind === "channel" ? `#${c.name}` : conversationLabel(c, state)) : "a channel you're not in";
           return (
-            <div key={m.id} className="entry">
+            <div key={`${note ? "r" : ""}${m.id}`} className="entry">
+              {note && <p className="entry-note"><Icon name="clock" size={14} /> {note}</p>}
               <MessageItem state={state} m={m} conv={c} dispatch={dispatch} context={where} />
               <div className="entry-foot">
                 {unread ? <span className="badge">{unread} new {unread === 1 ? "reply" : "replies"}</span> : <span />}
