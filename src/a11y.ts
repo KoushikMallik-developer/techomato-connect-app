@@ -1,5 +1,16 @@
 import { useEffect, useRef, type KeyboardEvent, type RefObject } from "react";
 
+/** ←/→/Home/End on a tab list select and focus the neighbouring tab; only the selected tab is in the Tab order. */
+export function onTabsKeyDown<T>(e: KeyboardEvent, tabs: readonly T[], current: T, select: (t: T) => void) {
+  const at = tabs.indexOf(current);
+  const next = e.key === "ArrowRight" || e.key === "ArrowDown" ? at + 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? at - 1 : e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 : null;
+  if (next === null) return;
+  e.preventDefault();
+  const i = (next + tabs.length) % tabs.length;
+  select(tabs[i]);
+  (e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('[role="tab"]')[i]?.focus();
+}
+
 const items = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('[role="menuitem"]')];
 
 /**

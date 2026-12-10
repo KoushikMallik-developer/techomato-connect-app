@@ -18,6 +18,7 @@ export type Conversation = {
   notify?: "all" | "mentions" | "nothing";
   muted?: boolean;
   starred?: boolean;
+  sectionId?: number | null; // my own sidebar section
 };
 export type Preview = { id: number; url: string; title: string | null; description: string | null; site: string | null; image: boolean };
 export type Reaction = { emoji: string; count: number; userIds: number[] };
@@ -45,6 +46,9 @@ export type Message = {
 };
 export type Presence = "online" | "away" | "offline";
 
+/** One of my own sidebar sections. */
+export type Section = { id: number; name: string; position: number };
+
 export type State = {
   me: Me;
   users: Map<number, User>;
@@ -62,6 +66,8 @@ export type State = {
   ring: { conversationId: number; fromUserId: number } | null; // an incoming call
   declined: { conversationId: number; userId: number } | null; // someone turned down my call
   laterVersion: number; // bumped by scheduled-message and reminder events so open lists refetch
+  sections: Section[];
+  bookmarksVersion: number; // bumped by bookmark events so the open bar refetches
 };
 
 export type Action =
@@ -89,6 +95,8 @@ export type Action =
   | { type: "prefs"; conversationId: number; notify: Conversation["notify"]; muted: boolean; starred?: boolean }
   | { type: "user"; user: User } // a profile changed
   | { type: "later" }
+  | { type: "sections"; sections: Section[] }
+  | { type: "bookmarks" }
   | { type: "mention"; conversationId: number }
   | { type: "threadsSeen" }
   | { type: "pins" }
@@ -116,6 +124,8 @@ export const initialState = (me: Me): State => ({
   ring: null,
   declined: null,
   laterVersion: 0,
+  sections: [],
+  bookmarksVersion: 0,
 });
 
 /** The status someone shows now: nothing once its "clear after" time has passed. */
@@ -184,6 +194,7 @@ export function reduce(s: State, a: Action): State {
         notify: a.conversation.notify ?? old?.notify,
         muted: a.conversation.muted ?? old?.muted,
         starred: a.conversation.starred ?? old?.starred,
+        sectionId: "sectionId" in a.conversation ? a.conversation.sectionId : old?.sectionId,
       };
       return { ...s, conversations: new Map(s.conversations).set(c.id, c) };
     }
@@ -275,6 +286,10 @@ export function reduce(s: State, a: Action): State {
       const me = a.user.id === s.me.id ? { ...s.me, ...a.user } : s.me;
       return { ...s, me, users: new Map(s.users).set(a.user.id, { ...s.users.get(a.user.id), ...a.user }) };
     }
+    case "sections":
+      return { ...s, sections: [...a.sections].sort((x, y) => x.position - y.position || x.id - y.id) };
+    case "bookmarks":
+      return { ...s, bookmarksVersion: s.bookmarksVersion + 1 };
     case "later":
       return { ...s, laterVersion: s.laterVersion + 1 };
     case "mention": {

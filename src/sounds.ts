@@ -1,3 +1,4 @@
+import { getPrefs } from "./prefs";
 // Short interface sounds made with WebAudio, so there are no sound files to ship.
 // Browsers keep audio blocked until the first click or key press; before that these stay silent.
 
@@ -18,6 +19,7 @@ let ctx: AudioContext | null = null;
 const last = new Map<Sound, number>();
 
 export function playSound(sound: Sound): void {
+  if (!getPrefs().sounds) return; // Preferences → Notifications → Play sounds
   const now = Date.now();
   if (now - (last.get(sound) ?? 0) < GAP_MS) return;
   last.set(sound, now);

@@ -71,7 +71,7 @@ export function Avatar({ id, name, size = 36 }: { id: number; name: string; size
     return <img className="avatar photo" src={`${API}/users/${id}/avatar?v=${encodeURIComponent(photo)}`} alt="" aria-hidden="true" width={size} height={size} onError={() => setBroken(photo)} />;
   const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "?";
   return (
-    <span className="avatar" aria-hidden="true" style={{ width: size, height: size, fontSize: size * 0.4, background: `hsl(${(id * 47) % 360} 45% 42%)` }}>
+    <span className="avatar" aria-hidden="true" style={{ width: size, height: size, fontSize: size * 0.4, background: `hsl(${(id * 47) % 360} 45% 32%)` }}>
       {initials}
     </span>
   );

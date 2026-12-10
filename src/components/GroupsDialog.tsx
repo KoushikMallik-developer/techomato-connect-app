@@ -2,6 +2,7 @@ import { useState, type Dispatch, type FormEvent } from "react";
 import { api } from "../api";
 import type { Action, Group, State } from "../state";
 import Dialog from "./Dialog";
+import { ask } from "./Confirm";
 import PeoplePicker from "./PeoplePicker";
 
 /** People groups you can @mention, like @design. Anyone can create one or change members. */
@@ -72,7 +73,7 @@ export default function GroupsDialog({ state, dispatch, onClose }: { state: Stat
                 <button className="secondary" onClick={() => { setAddingTo(g.id); setPicked(new Set()); }}>Add people</button>
               )}
               {state.me.isAdmin && (
-                <button className="danger" onClick={() => confirm(`Delete @${g.handle} for everyone? This can't be undone.`) && void run(async () => {
+                <button className="danger" onClick={async () => (await ask("Delete group", `Delete @${g.handle} for everyone? This can't be undone.`, "Delete")) && void run(async () => {
                   await api("DELETE", `/groups/${g.id}`);
                   dispatch({ type: "group/removed", id: g.id });
                 }, "Could not delete")}>Delete group</button>

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "../src/App";
 import { installFakeApi, user, type Routes } from "./fakeApi";
-import { general, messageMenu, person } from "./helpers";
+import { general, messageMenu, openDetails, person } from "./helpers";
 import { installFakeSocket, last } from "./fakeSocket";
 
 afterEach(() => {
@@ -221,7 +221,8 @@ it("shows a link preview card, opens pictures full size, and finds people", asyn
   expect(await screen.findByRole("dialog", { name: "shot.png" })).toBeInTheDocument();
   await userEvent.keyboard("{Escape}");
   expect(screen.queryByRole("dialog", { name: "shot.png" })).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "People" }));
+  await userEvent.click(screen.getByRole("button", { name: "More" })); // People sits in the rail's More menu, with Files
+  await userEvent.click(screen.getByRole("menuitem", { name: "People" }));
   await userEvent.type(await screen.findByRole("textbox", { name: "Search people" }), "asha");
   expect(screen.getByRole("button", { name: /^Asha Rao/ })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /^Koushik Mallik,/ })).not.toBeInTheDocument();
@@ -264,6 +265,18 @@ it("a reminder that went off while no tab was open shows when the app connects",
   expect(localStorage.getItem("connect-reminder-seen:1")).toBe("2026-12-09T09:00:05Z");
 });
 
+it("messages behind an open huddle are not marked read until it is minimised", async () => {
+  const { default: MessageList } = await import("../src/components/MessageList");
+  const { initialState } = await import("../src/state");
+  const calls = installFakeApi(base([msg(1, 2, "said during the call")]));
+  const props = { state: initialState(user as any), conv: general as any, dispatch: () => {}, onEdit: () => {}, onReply: () => {} };
+  const { rerender } = render(<MessageList {...props} covered state={{ ...props.state, messages: new Map([[1, [msg(1, 2, "said during the call") as any]]]) }} />);
+  await act(async () => {});
+  expect(calls.some((c) => c.path === "/conversations/1/read")).toBe(false);
+  rerender(<MessageList {...props} state={{ ...props.state, messages: new Map([[1, [msg(1, 2, "said during the call") as any]]]) }} />);
+  await waitFor(() => expect(calls.find((c) => c.path === "/conversations/1/read")?.body).toEqual({ lastReadId: 1 }));
+});
+
 it("a hidden tab does not mark new messages read; coming back to it does", async () => {
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
   const calls = installFakeApi(base([msg(1, 2, "while you were away")]));
@@ -275,4 +288,153 @@ it("a hidden tab does not mark new messages read; coming back to it does", async
   act(() => void document.dispatchEvent(new Event("visibilitychange")));
   await waitFor(() => expect(calls.find((c) => c.path === "/conversations/1/read")?.body).toEqual({ lastReadId: 1 }));
   hidden.mockRestore();
+});
+
+it("forwards a message to another conversation, quoted with a link back", async () => {
+  const calls = installFakeApi(base([msg(1, 2, "ship it")], {
+    "POST /conversations/2/messages": (b) => ({ status: 201, json: { ...msg(9, 1, b.body, { conversationId: 2 }), clientId: b.clientId } }),
+  }));
+  render(<App />);
+  await screen.findByText("ship it");
+  await userEvent.click(within(await messageMenu()).getByRole("menuitem", { name: "Forward message" }));
+  const dialog = await screen.findByRole("dialog", { name: "Forward message" });
+  await userEvent.click(within(dialog).getByRole("radio", { name: "#random" }));
+  await userEvent.type(within(dialog).getByRole("textbox", { name: "Add a message" }), "FYI");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Forward" }));
+  await waitFor(() => expect(calls.some((c) => c.path === "/conversations/2/messages")).toBe(true));
+  const body = (calls.find((c) => c.path === "/conversations/2/messages")!.body as any).body as string;
+  expect(body).toMatch(/^FYI\n> ship it\n> — Asha Rao in #general · .*#\/c\/1\/m\/1$/);
+});
+
+it("the DMs tab lists direct messages with their latest message", async () => {
+  const dm = { ...general, id: 3, kind: "dm", name: null, memberIds: [1, 2], lastMessageId: 5, unread: 1 };
+  installFakeApi(base([msg(1, 2, "hello")], {
+    "GET /conversations": { json: [general, random, dm] },
+    "GET /conversations/3/messages": { json: [msg(5, 2, "see you at 3", { conversationId: 3 })] },
+  }));
+  render(<App />);
+  await screen.findByText("hello");
+  await userEvent.click(screen.getByRole("button", { name: /DMs$/ }));
+  const list = await screen.findByLabelText("Direct messages");
+  expect(await within(list).findByText("Asha Rao: see you at 3")).toBeInTheDocument();
+  await userEvent.type(within(list).getByRole("searchbox", { name: "Find a DM" }), "zed");
+  expect(within(list).queryByText("Asha Rao: see you at 3")).not.toBeInTheDocument();
+  expect(within(list).getByText("No DMs with “zed”.")).toBeInTheDocument();
+});
+
+it("search results have Messages, Files, Channels and People tabs", async () => {
+  history.replaceState(null, "", "/#/search");
+  installFakeApi(base([msg(1, 2, "hello")], {
+    "GET /search": { json: { messages: [] } },
+    "GET /channels": { json: [{ ...general, id: 7, name: "design-team", topic: "Screens" }] },
+  }));
+  render(<App />);
+  await userEvent.type(await screen.findByRole("textbox", { name: "Search messages" }), "design{Enter}");
+  await userEvent.click(await screen.findByRole("tab", { name: /^Channels/ }));
+  expect(await screen.findByText("design-team")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("tab", { name: /^People/ }));
+  expect(screen.getByText("No people match.")).toBeInTheDocument();
+  // a tab list: only the selected tab is a Tab stop, and the arrow keys move between tabs
+  expect(screen.getAllByRole("tab").filter((t) => t.tabIndex === 0).map((t) => t.textContent?.trim())).toEqual(["People"]);
+  await userEvent.keyboard("{ArrowLeft}");
+  expect(screen.getByRole("tab", { name: /^Channels/ })).toHaveFocus();
+  expect(screen.getByRole("tab", { name: /^Channels/ })).toHaveAttribute("aria-selected", "true");
+});
+
+it("Preferences: turning off link previews hides the preview card; sounds can be switched off", async () => {
+  installFakeApi(base([msg(1, 2, "see https://example.com/a", { preview: { id: 1, url: "https://example.com/a", title: "Example page", description: null, site: "example.com", image: false } })]));
+  render(<App />);
+  expect(await screen.findByText("Example page")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "You" }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Preferences" }));
+  const prefs = await screen.findByRole("dialog", { name: "Preferences" });
+  await userEvent.click(within(prefs).getByRole("tab", { name: "Notifications" }));
+  await userEvent.click(within(prefs).getByRole("checkbox", { name: /Play sounds/ }));
+  await userEvent.keyboard("{ArrowDown}"); // vertical tabs: ↓ to Messages & media
+  await userEvent.click(within(prefs).getByRole("tab", { name: "Messages & media" }));
+  await userEvent.click(within(prefs).getByRole("checkbox", { name: /Show link previews/ }));
+  expect(JSON.parse(localStorage.getItem("connect-prefs")!)).toEqual({ sounds: false, previews: false });
+  expect(screen.queryByText("Example page")).not.toBeInTheDocument();
+});
+
+it("bookmarks: Add a bookmark puts a link under the header", async () => {
+  const calls = installFakeApi(base([msg(1, 2, "hello")], {
+    "GET /conversations/1/bookmarks": { json: [] },
+    "POST /conversations/1/bookmarks": (b) => ({ status: 201, json: { id: 4, title: b.title, url: b.url } }),
+  }));
+  render(<App />);
+  await screen.findByText("hello");
+  await userEvent.click(screen.getByRole("button", { name: "Add a bookmark" }));
+  const dialog = await screen.findByRole("dialog", { name: "Add a bookmark" });
+  await userEvent.type(within(dialog).getByRole("textbox", { name: "Link" }), "example.com/roadmap");
+  await userEvent.type(within(dialog).getByRole("textbox", { name: "Name" }), "Roadmap");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+  expect(calls).toContainEqual({ method: "POST", path: "/conversations/1/bookmarks", body: { url: "https://example.com/roadmap", title: "Roadmap" } });
+  expect(await within(screen.getByRole("list", { name: "Bookmarks" })).findByRole("link", { name: "Roadmap" })).toHaveAttribute("href", "https://example.com/roadmap");
+});
+
+it("sidebar sections: create one, then move a channel into it from its right-click menu", async () => {
+  const calls = installFakeApi(base([msg(1, 2, "hello")], {
+    "GET /sections": { json: [] },
+    "POST /sections": (b) => ({ status: 201, json: { id: 5, name: b.name, position: 0 } }),
+    "PUT /conversations/2/section": (b) => ({ json: { conversationId: 2, sectionId: b.sectionId } }),
+  }));
+  render(<App />);
+  await screen.findByText("hello");
+  const nav = screen.getByRole("navigation", { name: "Conversations" });
+  await userEvent.click(within(nav).getByRole("button", { name: "Create a section" }));
+  const dialog = await screen.findByRole("dialog", { name: "Create a section" });
+  await userEvent.type(within(dialog).getByRole("textbox", { name: "Name" }), "Projects");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+  expect(await within(nav).findByRole("button", { name: "Projects" })).toHaveAttribute("aria-expanded", "true");
+  fireEvent.contextMenu(within(nav).getByRole("button", { name: /^random/ }));
+  await userEvent.click(within(await screen.findByRole("menu", { name: "Move random" })).getByRole("menuitem", { name: "Projects" }));
+  await waitFor(() => expect(calls).toContainEqual({ method: "PUT", path: "/conversations/2/section", body: { sectionId: 5 } }));
+  // random now sits under Projects, above Channels
+  const heads = within(nav).getAllByRole("button", { expanded: true }).map((b) => b.textContent?.trim());
+  const order = within(nav).getAllByRole("button").map((b) => b.textContent?.trim() ?? "");
+  expect(order.indexOf("Projects")).toBeLessThan(order.findIndex((t) => t.startsWith("random")));
+  expect(order.findIndex((t) => t.startsWith("random"))).toBeLessThan(order.indexOf("Channels"));
+  void heads;
+});
+
+it("More → Files lists files from my conversations, newest first", async () => {
+  installFakeApi(base([msg(1, 2, "hello")], {
+    "GET /files": { json: [{ id: 9, name: "plan.pdf", size: 2048, mime: "application/pdf", uploaderId: 2, messageId: 1, conversationId: 1, createdAt: "2026-01-05T10:00:00Z" }] },
+  }));
+  render(<App />);
+  await screen.findByText("hello");
+  await userEvent.click(screen.getByRole("button", { name: "More" }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Files" }));
+  const page = await screen.findByLabelText("Files");
+  expect(await within(page).findByRole("link", { name: "plan.pdf" })).toBeInTheDocument();
+  expect(within(page).getByText(/2 KB · Asha Rao in #general/)).toBeInTheDocument();
+});
+
+it("a bookmark with a bad link and no name shows the server's plain message", async () => {
+  installFakeApi(base([msg(1, 2, "hello")], {
+    "GET /conversations/1/bookmarks": { json: [] },
+    "POST /conversations/1/bookmarks": { status: 400, json: { error: "Enter a full web address, starting with https://" } },
+  }));
+  render(<App />);
+  await screen.findByText("hello");
+  await userEvent.click(screen.getByRole("button", { name: "Add a bookmark" }));
+  const dialog = await screen.findByRole("dialog", { name: "Add a bookmark" });
+  await userEvent.type(within(dialog).getByRole("textbox", { name: "Link" }), "not a link");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("Enter a full web address, starting with https://");
+});
+
+it("a conversation's Settings tab can put it in a sidebar section (no right-click needed)", async () => {
+  const calls = installFakeApi(base([msg(1, 2, "hello")], {
+    "GET /sections": { json: [{ id: 5, name: "Projects", position: 0 }] },
+    "PUT /conversations/1/section": (b) => ({ json: { conversationId: 1, sectionId: b.sectionId } }),
+  }));
+  render(<App />);
+  await screen.findByText("hello");
+  await openDetails("general");
+  await userEvent.click(await screen.findByRole("tab", { name: "Settings" }));
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Sidebar section" }), "Projects");
+  await waitFor(() => expect(calls).toContainEqual({ method: "PUT", path: "/conversations/1/section", body: { sectionId: 5 } }));
+  expect(screen.getByRole("combobox", { name: "Sidebar section" })).toHaveValue("5");
 });

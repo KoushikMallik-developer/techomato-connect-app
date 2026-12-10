@@ -143,15 +143,17 @@ it("delete replaces the message with the server copy", async () => {
   });
   render(<App />);
   await userEvent.click(within(await messageMenu()).getByRole("menuitem", { name: /^Delete message/ }));
+  await userEvent.click(within(await screen.findByRole("dialog", { name: "Delete message" })).getByRole("button", { name: "Delete" }));
   expect(await screen.findByText("This message was deleted")).toBeInTheDocument();
 });
 
 it("delete asks first; saying no keeps the message", async () => {
-  vi.mocked(window.confirm).mockReturnValue(false);
   const calls = installFakeApi(base([msg(1, 1, "mine", "2026-01-05T10:00:00Z")]));
   render(<App />);
   await userEvent.click(within(await messageMenu()).getByRole("menuitem", { name: /^Delete message/ }));
-  expect(window.confirm).toHaveBeenCalledWith("Delete this message? This can't be undone.");
+  const dialog = await screen.findByRole("dialog", { name: "Delete message" }); // the app's own dialog, with a red Delete
+  expect(within(dialog).getByText("Are you sure you want to delete this message? This can't be undone.")).toBeInTheDocument();
+  await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   expect(calls.some((c) => c.method === "DELETE")).toBe(false);
   expect(screen.getByText("mine")).toBeInTheDocument();
 });
@@ -163,6 +165,7 @@ it("a failed delete shows its own error, not the load banner with Retry", async 
   });
   render(<App />);
   await userEvent.click(within(await messageMenu()).getByRole("menuitem", { name: /^Delete message/ }));
+  await userEvent.click(within(await screen.findByRole("dialog", { name: "Delete message" })).getByRole("button", { name: "Delete" }));
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent("Cannot delete");
   expect(within(alert).queryByRole("button", { name: "Retry" })).toBeNull();

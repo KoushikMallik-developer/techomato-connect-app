@@ -16,6 +16,9 @@ export default function Dialog({ title, label, onClose, children, wide = false }
     const focusable = () => [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((f) => !f.hasAttribute("disabled") && f.tabIndex >= 0);
     if (!el.contains(document.activeElement)) (focusable().find((f) => !f.closest(".dialog-head")) ?? focusable()[0] ?? el).focus();
     const onKey = (e: KeyboardEvent) => {
+      // Only the topmost dialog answers keys: a question asked from inside a dialog sits above it.
+      const open = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+      if (open[open.length - 1] !== el) return;
       if (e.key === "Escape") return closeRef.current();
       if (e.key !== "Tab") return;
       const list = focusable();

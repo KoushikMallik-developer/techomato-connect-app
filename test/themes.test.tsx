@@ -26,7 +26,7 @@ it("Preferences → Themes applies the pick at once and remembers it", async () 
   await userEvent.click(await screen.findByRole("button", { name: "You" }));
   await userEvent.click(screen.getByRole("menuitem", { name: "Preferences" }));
   const dialog = screen.getByRole("dialog", { name: "Preferences" });
-  expect(within(dialog).getByRole("radio", { name: /Slack/ })).toBeChecked();
+  expect(within(dialog).getByRole("radio", { name: /Aubergine/ })).toBeChecked();
   await userEvent.click(within(dialog).getByRole("radio", { name: /Techomato/ }));
   expect(document.documentElement.dataset.theme).toBe("techomato");
   expect(savedTheme()).toBe("techomato");

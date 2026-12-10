@@ -93,6 +93,7 @@ it("opens wss /ws, pages catch-up from the highest confirmed id and refetches co
     "https://api.example.com/conversations/5/messages?limit=100", // the latest page again: edits and deletions made while away
     "https://api.example.com/conversations",
     "https://api.example.com/groups",
+    "https://api.example.com/sections",
     "https://api.example.com/huddles",
     "https://api.example.com/reminders",
   ]);

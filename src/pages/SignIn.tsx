@@ -22,7 +22,7 @@ export default function SignIn({ onSignedIn }: { onSignedIn: (u: User) => void }
   return (
     <main className="signin">
       <header className="signin-top">
-        <span className="brand"><span className="team-tile" aria-hidden="true">T</span> techomato</span>
+        <a className="brand" href="#/" aria-label="Techomato Connect home"><span className="team-tile" aria-hidden="true">T</span> techomato</a>
       </header>
       <form className="signin-card" onSubmit={submit}>
         <h1>Sign in to Techomato</h1>
@@ -37,7 +37,9 @@ export default function SignIn({ onSignedIn }: { onSignedIn: (u: User) => void }
         </label>
         {error && <p role="alert" className="error">{error}</p>}
         <button type="submit" className="big" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
+        <p className="signin-help muted">Trouble signing in? It's the same password as your Techomato email. Ask IT if you've forgotten it.</p>
       </form>
+      <footer className="signin-foot muted"><a href="#/">About Connect</a><span>© {new Date().getFullYear()} Techomato</span></footer>
     </main>
   );
 }

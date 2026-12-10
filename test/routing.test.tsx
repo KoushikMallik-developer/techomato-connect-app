@@ -69,6 +69,7 @@ it("the sign-in button says Signing in… while the password is checked", async 
   let release!: () => void;
   const held = new Promise<void>((r) => (release = r));
   installFakeApi({ "GET /me": { status: 401, json: { error: "Not signed in" } }, "POST /auth/login": async () => { await held; return { status: 401, json: { error: "Wrong email or password" } }; } });
+  history.replaceState(null, "", "/#/signin");
   render(<App />);
   await userEvent.type(await screen.findByLabelText("Email"), "ana@techomato.com");
   await userEvent.type(screen.getByLabelText("Password"), "x");

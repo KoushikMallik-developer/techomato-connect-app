@@ -12,7 +12,9 @@ import Sidebar from "../components/Sidebar";
 import GroupsDialog from "../components/GroupsDialog";
 import ListView, { type ListKind, type View } from "../components/ListView";
 import { PeopleView, ProfileCard, ProfileDialog } from "../components/Profile";
-import { DraftsView, ShortcutsDialog, UnreadsView } from "../components/Views";
+import { DmsView, DraftsView, FilesView, ShortcutsDialog, UnreadsView } from "../components/Views";
+import BookmarksBar from "../components/Bookmarks";
+import { ConfirmHost } from "../components/Confirm";
 import WhenDialog from "../components/WhenDialog";
 import { sidebarOrder } from "../components/Sidebar";
 import { OpenProfile, People, pausePresets, whenText } from "../context";
@@ -28,7 +30,7 @@ import { connectLive } from "../live";
 import { playSound } from "../sounds";
 import { useMenu } from "../a11y";
 import { shouldNotify, shouldNotifyReply, showNotification } from "../notify";
-import { conversationLabel, initialState, pausedNow, reduce, statusOf, type Conversation, type Group, type Me, type Message } from "../state";
+import { conversationLabel, initialState, pausedNow, reduce, statusOf, type Conversation, type Group, type Me, type Message, type Section } from "../state";
 
 const NARROW = "(max-width: 700px)"; // keep in step with theme.css
 
@@ -46,6 +48,9 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   const [narrow, setNarrow] = useState(() => window.matchMedia?.(NARROW).matches ?? false);
   const [details, setDetails] = useState<DetailsTab | null>(null); // the channel details modal and its tab
   const [youOpen, setYouOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
+  useMenu(moreRef, moreOpen, () => setMoreOpen(false));
   const youRef = useRef<HTMLDivElement>(null);
   useMenu(youRef, youOpen, () => setYouOpen(false));
   const [loadError, setLoadError] = useState("");
@@ -126,8 +131,10 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
     Promise.all([
       api<User[]>("GET", "/users"), api<Conversation[]>("GET", "/conversations"),
       api<Group[]>("GET", "/groups").catch(() => []), api<unknown[]>("GET", "/threads").catch(() => []),
+      api<Section[]>("GET", "/sections").catch(() => []),
     ]).then(
-      ([users, conversations, groups, threads]) => {
+      ([users, conversations, groups, threads, sections]) => {
+        dispatch({ type: "sections", sections });
         dispatch({ type: "loaded", users, conversations });
         setLoaded(true);
         dispatch({ type: "groups", groups });
@@ -170,6 +177,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
     setView(null);
     setChatOpen(true);
     setThread(parentId ? { convId, parentId } : null);
+    setHuddleOpen(false); // an open huddle covers the conversation: going somewhere shrinks it to its bar
   };
   openAt.current = openConversation;
   // Create/join: add it to the sidebar, open it and close the dialog.
@@ -184,10 +192,12 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
     setView(v);
     setThread(null);
     setChatOpen(true);
+    setHuddleOpen(false);
   }
   const current = state.currentId === null || !chatVisible || view ? undefined : state.conversations.get(state.currentId);
   const openThread = current && thread?.convId === current.id ? thread.parentId : null;
   const side = huddle && huddleOpen ? "huddle" : openThread ? "thread" : null;
+  const huddleConv = huddle ? state.conversations.get(huddle.conversationId) : undefined;
 
   // The page address follows what is open (#/c/12, #/c/12/t/345, #/mentions, #/), so the phone's Back button,
   // the browser's Back and Forward, a reload and a shared link all land in the right place.
@@ -221,7 +231,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   showViewRef.current = showView;
   const applyRoute = useCallback((hash: string) => {
     const c = /^#\/c\/(\d+)(?:\/t\/(\d+)|\/m\/(\d+))?$/.exec(hash);
-    const v = /^#\/(threads|mentions|saved|search|people|drafts|unreads)$/.exec(hash);
+    const v = /^#\/(threads|mentions|saved|search|people|drafts|unreads|dms|files)$/.exec(hash);
     if (c && stateRef.current.conversations.has(Number(c[1]))) {
       openAt.current(Number(c[1]), c[2] ? Number(c[2]) : undefined);
       if (c[3]) setJumpTo(Number(c[3])); // a link to one message: scroll to it
@@ -241,7 +251,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   }, [loaded, routed, applyRoute]);
   // The tab title says where you are and how many mentions and DMs wait, as Slack's does: "(3) #general · Techomato Connect".
   const waiting = [...state.conversations.values()].reduce((n, c) => n + (c.archivedAt || c.muted ? 0 : (c.mentions ?? 0) + (c.kind === "dm" ? c.unread : 0)), 0);
-  const place = view ? { threads: "Threads", mentions: "Activity", saved: "Later", search: "Search", people: "People", drafts: "Drafts & sent", unreads: "All unreads" }[view] : current ? (current.kind === "channel" ? `#${current.name}` : conversationLabel(current, state)) : "";
+  const place = view ? { threads: "Threads", mentions: "Activity", saved: "Later", search: "Search", people: "People", drafts: "Drafts & sent", unreads: "All unreads", dms: "Direct messages", files: "Files" }[view] : current ? (current.kind === "channel" ? `#${current.name}` : conversationLabel(current, state)) : "";
   useEffect(() => {
     document.title = `${waiting ? `(${waiting}) ` : ""}${place ? `${place} · ` : ""}Techomato Connect`;
   }, [waiting, place]);
@@ -316,9 +326,10 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
     setView(null);
     if (narrow) setChatOpen(false);
   };
-  const railItem = (name: string, icon: IconName, active: boolean, onClick: () => void, badge = 0) => (
+  const dmUnread = [...state.conversations.values()].reduce((n, c) => n + (c.kind === "dm" && !c.muted ? c.unread : 0), 0);
+  const railItem = (name: string, icon: IconName, active: boolean, onClick: () => void, badge = 0, badgeWord = "mentions") => (
     <button className={`rail-item${active ? " active" : ""}`} aria-current={active ? "page" : undefined} onClick={onClick}>
-      <span className="rail-icon"><Icon name={icon} size={20} />{badge > 0 && <span className="badge" aria-label={`${badge} mentions`}>{badge}</span>}</span>
+      <span className="rail-icon"><Icon name={icon} size={20} />{badge > 0 && <span className="badge" aria-label={`${badge} ${badgeWord}`}>{badge}</span>}</span>
       <span className="rail-label">{name}</span>
     </button>
   );
@@ -333,9 +344,21 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
       <nav className="rail" aria-label="Workspace">
         <span className="team-tile" aria-hidden="true">T</span>
         {railItem("Home", "home", !view || view === "threads", goHome)}
+        {railItem("DMs", "message", view === "dms", () => showView("dms"), dmUnread, "unread DMs")}
         {railItem("Activity", "bell", view === "mentions", () => showView("mentions"), mentionCount)}
         {railItem("Later", "bookmark", view === "saved", () => showView("saved"))}
-        {railItem("People", "user", view === "people", () => showView("people"))}
+        <div className="rail-more" ref={moreRef}>
+          <button className={`rail-item${view === "files" || view === "people" ? " active" : ""}`} aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen((v) => !v)}>
+            <span className="rail-icon"><Icon name="dots" size={20} /></span>
+            <span className="rail-label">More</span>
+          </button>
+          {moreOpen && (
+            <div className="menu more-menu" role="menu">
+              <button role="menuitem" onClick={() => { setMoreOpen(false); showView("files"); }}><Icon name="file" size={16} /> Files</button>
+              <button role="menuitem" onClick={() => { setMoreOpen(false); showView("people"); }}><Icon name="user" size={16} /> People</button>
+            </div>
+          )}
+        </div>
         <div className="you" ref={youRef}>
           <button className="you-btn" aria-label="You" aria-haspopup="menu" aria-expanded={youOpen} onClick={() => setYouOpen((v) => !v)}>
             <Avatar id={state.me.id} name={state.me.displayName} size={36} />
@@ -372,6 +395,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
       </nav>
       <Sidebar
         state={state}
+        dispatch={dispatch}
         view={view}
         onView={showView}
         onGroups={() => setDialog("groups")}
@@ -399,6 +423,8 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
           <>
             {narrow && <button className="icon-btn back list-back" aria-label="Back" onClick={() => { setView(null); setChatOpen(false); }}><Icon name="back" /></button>}
             {view === "people" ? <PeopleView state={state} onProfile={setProfileId} />
+              : view === "files" ? <FilesView state={state} onOpen={(c, m) => { openConversation(c); setJumpTo(m); }} />
+              : view === "dms" ? <DmsView state={state} onOpen={(id) => openConversation(id)} onNew={() => setDialog("dm")} />
               : view === "drafts" ? <DraftsView state={state} onOpen={openConversation} />
               : view === "unreads" ? <UnreadsView state={state} dispatch={dispatch} onOpen={(id) => openConversation(id)} />
               : <ListView state={state} kind={view as ListKind} dispatch={dispatch} onOpen={openConversation} onJoined={open} />}
@@ -420,7 +446,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
               <button className={`icon-btn star-btn${current.starred ? " on" : ""}`} aria-pressed={!!current.starred} aria-label={current.starred ? "Unstar" : "Star"}
                 title={current.starred ? "Remove from Starred" : "Add to Starred"} onClick={() => void star(current)}><Icon name="star" size={16} /></button>
               <div className="head-tools">
-                <button className="members" aria-label={`${current.memberIds.length} members`} onClick={() => setDetails("members")}>
+                <button className="members" aria-label={`${current.memberIds.length} ${current.memberIds.length === 1 ? "member" : "members"}`} onClick={() => setDetails("members")}>
                   <span className="faces" aria-hidden="true">
                     {current.memberIds.slice(0, 3).map((id) => <Avatar key={id} id={id} name={state.users.get(id)?.displayName ?? "?"} size={24} />)}
                   </span>
@@ -446,9 +472,10 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
               <button className="conv-tab" aria-haspopup="dialog" onClick={() => setDetails("pins")}><Icon name="pin" size={16} /> Pins</button>
               {state.me.features?.files && <button className="conv-tab" aria-haspopup="dialog" onClick={() => setDetails("files")}><Icon name="file" size={16} /> Files</button>}
             </div>
-            <MessageList key={current.id} state={state} conv={current} dispatch={dispatch} onEdit={setEditing} onReply={(m) => setThread({ convId: current.id, parentId: m.id })}
+            <BookmarksBar conv={current} version={state.bookmarksVersion} />
+            <MessageList key={current.id} state={state} conv={current} dispatch={dispatch} covered={side === "huddle"} onDetails={setDetails} onEdit={setEditing} onReply={(m) => setThread({ convId: current.id, parentId: m.id })}
               editingId={editing?.conversationId === current.id ? editing.id : null} jumpTo={jumpTo} onJumped={() => setJumpTo(null)} />
-            <Composer key={`c${current.id}`} state={state} conv={current} dispatch={dispatch} editing={null} onEdit={setEditing} />
+            <Composer key={`c${current.id}${side === "huddle" ? "h" : ""}`} state={state} conv={current} dispatch={dispatch} editing={null} onEdit={setEditing} />
             <TypingIndicator state={state} conversationId={current.id} />
           </>
         ) : (
@@ -458,7 +485,14 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
       {huddle && (
         <Suspense fallback={<p className="huddle-dock" data-theme="dark" role="status">Connecting to the huddle…</p>}>
           <Huddle key={huddle.token} active={huddle} title={label(huddle.conversationId)} expanded={side === "huddle"}
-            onExpand={() => setHuddleOpen(true)} onMinimize={() => setHuddleOpen(false)} onLeave={() => void leaveHuddle()} onError={setError} />
+            onExpand={() => setHuddleOpen(true)} onMinimize={() => setHuddleOpen(false)} onLeave={() => void leaveHuddle()} onError={setError}
+            chat={huddleConv && (
+              <>
+                <MessageList key={`h${huddleConv.id}`} state={state} conv={huddleConv} dispatch={dispatch} onEdit={setEditing}
+                  onReply={(m) => openConversation(huddleConv.id, m.id)} />
+                <Composer key={`hc${huddleConv.id}`} state={state} conv={huddleConv} dispatch={dispatch} editing={null} onEdit={setEditing} />
+              </>
+            )} />
         </Suspense>
       )}
       {state.ring && huddle?.conversationId !== state.ring.conversationId && (
@@ -505,6 +539,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
       {dialog === "switch" && <QuickSwitcher state={state} onOpen={open} onClose={() => setDialog(null)} />}
       {dialog === "channel" && <NewChannel onCreated={open} onClose={() => setDialog(null)} />}
       {dialog === "dm" && <NewDM me={state.me} users={[...state.users.values()]} onCreated={open} onClose={() => setDialog(null)} />}
+      <ConfirmHost />
     </div>
     </OpenProfile.Provider>
     </People.Provider>

@@ -1,6 +1,6 @@
 // Colour themes (their colours live in theme.css): picked in Preferences, kept per browser, applied as <html data-theme>.
 export const THEMES = [
-  { id: "slack", name: "Slack", note: "Aubergine sidebar, the default" },
+  { id: "slack", name: "Aubergine", note: "Purple sidebar, the default" },
   { id: "techomato", name: "Techomato", note: "Tomato-wine sidebar, tomato buttons" },
   { id: "light", name: "Light", note: "Pale sidebar and top bar" },
   { id: "dark", name: "Dark", note: "Dark everywhere" },

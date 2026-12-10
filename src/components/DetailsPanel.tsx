@@ -1,3 +1,4 @@
+import { onTabsKeyDown } from "../a11y";
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { renderMarkdown } from "../markdown";
@@ -5,6 +6,7 @@ import { namesFor } from "../notify";
 import { conversationLabel, type Conversation, type Message, type State } from "../state";
 import { fileUrl, formatSize, type FileInfo } from "../upload";
 import Dialog from "./Dialog";
+import { ask } from "./Confirm";
 import PeoplePicker from "./PeoplePicker";
 import Icon, { Avatar } from "./Icon";
 
@@ -51,16 +53,7 @@ export default function DetailsPanel({ state, conv, tab: firstTab = "about", onU
     <Dialog wide onClose={onClose} label={isChannel ? `#${conv.name}` : conversationLabel(conv, state)} title={
       <>{isChannel && <Icon name={conv.isPrivate ? "lock" : "hash"} size={20} />}{isChannel ? conv.name : conversationLabel(conv, state)}</>
     }>
-      <div className="tabs" role="tablist" aria-label="Details" onKeyDown={(e) => {
-        // ←/→/Home/End move between tabs; only the selected tab is in the Tab order.
-        const at = tabs.indexOf(tab);
-        const next = e.key === "ArrowRight" ? at + 1 : e.key === "ArrowLeft" ? at - 1 : e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 : null;
-        if (next === null) return;
-        e.preventDefault();
-        const t = tabs[(next + tabs.length) % tabs.length];
-        setTab(t);
-        document.getElementById(`tab-${t}`)?.focus();
-      }}>
+      <div className="tabs" role="tablist" aria-label="Details" onKeyDown={(e) => onTabsKeyDown(e, tabs, tab, setTab)}>
         {tabs.map((t) => (
           <button key={t} role="tab" id={`tab-${t}`} aria-selected={tab === t} tabIndex={tab === t ? 0 : -1} aria-controls="details-panel" className="tab" onClick={() => setTab(t)}>
             {TAB_NAMES[t]}{t === "members" ? ` ${conv.memberIds.length}` : t === "pins" && pins.length ? ` ${pins.length}` : ""}
@@ -84,9 +77,9 @@ export default function DetailsPanel({ state, conv, tab: firstTab = "about", onU
             )}
             {isChannel && !isGeneral && (
               <div className="box actions-box">
-                <button className="link danger-link" onClick={() => (!conv.isPrivate || confirm("Leave this private channel? You'll need someone to add you back.")) && run(async () => { await api("POST", `${base}/leave`); onGone(conv.id); }, "Could not leave")}>Leave channel</button>
+                <button className="link danger-link" onClick={async () => (!conv.isPrivate || await ask("Leave channel", "Leave this private channel? You'll need someone to add you back.", "Leave")) && run(async () => { await api("POST", `${base}/leave`); onGone(conv.id); }, "Could not leave")}>Leave channel</button>
                 {(conv.createdBy === state.me.id || state.me.isAdmin) && (
-                  <button className="link danger-link" onClick={() => confirm("Archive this channel for everyone? This can't be undone.") && run(async () => { await api("POST", `${base}/archive`); onGone(conv.id); }, "Could not archive")}>Archive channel</button>
+                  <button className="link danger-link" onClick={async () => (await ask("Archive channel", "Archive this channel for everyone? Nobody can post in it afterwards, and this can't be undone.", "Archive")) && run(async () => { await api("POST", `${base}/archive`); onGone(conv.id); }, "Could not archive")}>Archive channel</button>
                 )}
               </div>
             )}
@@ -152,6 +145,20 @@ export default function DetailsPanel({ state, conv, tab: firstTab = "about", onU
               </select>
             </label>
             <label className="check"><input type="checkbox" checked={!!conv.muted} onChange={(e) => void setPrefs({ muted: e.target.checked })} /> Mute this conversation</label>
+            {/* The sidebar's right-click menu has no touch equivalent on iPhone, so sections can also be set here. */}
+            {state.sections.length > 0 && (
+              <label>
+                Sidebar section
+                <select value={conv.sectionId ?? ""} onChange={(e) => run(async () => {
+                  const sectionId = e.target.value === "" ? null : Number(e.target.value);
+                  await api("PUT", `/conversations/${conv.id}/section`, { sectionId });
+                  onUpdated({ ...conv, sectionId });
+                }, "Could not move the conversation")}>
+                  <option value="">None</option>
+                  {state.sections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+              </label>
+            )}
           </div>
         )}
       </div>

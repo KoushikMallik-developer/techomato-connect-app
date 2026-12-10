@@ -7,8 +7,9 @@ APP=$PWD
 API=${API_DIR:-$APP/../techomato-connect-api}
 
 (cd "$API" && docker compose -f docker-compose.test.yml up -d)
-PG=$(docker ps --format '{{.Names}}' | grep -m1 postgres)
-RD=$(docker ps --format '{{.Names}}' | grep -m1 redis)
+# Our own containers by service name: another project's postgres or redis may be running too.
+PG=$(cd "$API" && docker compose -f docker-compose.test.yml ps -q postgres)
+RD=$(cd "$API" && docker compose -f docker-compose.test.yml ps -q redis)
 until docker exec "$PG" pg_isready -U postgres >/dev/null 2>&1; do sleep 1; done
 docker exec "$PG" psql -U postgres -c "drop database if exists connect_e2e with (force)" -c "create database connect_e2e" >/dev/null
 docker exec "$RD" redis-cli -n 14 flushdb >/dev/null

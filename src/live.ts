@@ -1,5 +1,5 @@
 import { api, ApiError } from "./api";
-import type { Action, Conversation, Group, Message, State } from "./state";
+import type { Action, Conversation, Group, Message, Section, State } from "./state";
 
 const PAGE = 100;
 export const TYPING_MS = 5000;
@@ -95,10 +95,15 @@ export function connectLive(
       if (closed) return;
       if (parent && replies) dispatch({ type: "thread", parent, replies });
     }
-    const [conversations, groups] = await Promise.all([api<Conversation[]>("GET", "/conversations"), api<Group[]>("GET", "/groups").catch(() => null)]); // groups only name mentions: not worth a reconnect
+    const [conversations, groups, sections] = await Promise.all([
+      api<Conversation[]>("GET", "/conversations"),
+      api<Group[]>("GET", "/groups").catch(() => null), // groups only name mentions: not worth a reconnect
+      api<Section[]>("GET", "/sections").catch(() => null),
+    ]);
     if (closed) return;
     dispatch({ type: "loaded", conversations });
     if (groups) dispatch({ type: "groups", groups });
+    if (sections) dispatch({ type: "sections", sections });
     const huddles = await api<{ conversationId: number; userIds: number[] }[]>("GET", "/huddles").catch(() => null);
     if (closed) return;
     if (huddles) dispatch({ type: "huddles", list: huddles });
@@ -143,6 +148,14 @@ export function connectLive(
         return dispatch({ type: "prefs", conversationId: e.conversationId, notify: e.notify, muted: e.muted, starred: e.starred });
       case "user.updated":
         return dispatch({ type: "user", user: e.user });
+      case "bookmarks.changed":
+        return dispatch({ type: "bookmarks" });
+      case "sections.changed": // in another tab: my sections and where my conversations sit
+        void Promise.all([api<Section[]>("GET", "/sections"), api<Conversation[]>("GET", "/conversations")]).then(([sections, conversations]) => {
+          dispatch({ type: "sections", sections });
+          dispatch({ type: "loaded", conversations });
+        }, () => {});
+        return;
       case "scheduled.changed":
         return dispatch({ type: "later" });
       case "reminder":

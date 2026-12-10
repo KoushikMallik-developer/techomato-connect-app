@@ -36,6 +36,7 @@ it("turns a non-JSON error body into ApiError with the status", async () => {
 
 it("sign-in shows the unavailable text on network failure", async () => {
   installFakeApi({ "GET /me": { status: 401, json: { error: "x" } }, "POST /auth/login": down });
+  history.replaceState(null, "", "/#/signin");
   render(<App />);
   const u = userEvent.setup();
   await u.type(await screen.findByLabelText("Email"), "a@techomato.com");

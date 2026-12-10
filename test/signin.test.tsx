@@ -1,11 +1,12 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App";
 import { installFakeApi, user } from "./fakeApi";
 import { signOut } from "./helpers";
 
 const unauth = { status: 401, json: { error: "Not signed in" } };
+beforeEach(() => history.replaceState(null, "", "/#/signin")); // the sign-in page; the plain address is the landing page
 afterEach(() => vi.unstubAllGlobals());
 
 async function fill(pw = "pw") {
@@ -16,6 +17,16 @@ async function fill(pw = "pw") {
 }
 
 describe("sign-in", () => {
+  it("a signed-out visitor at the plain address sees the landing page, and its Sign in opens the sign-in page", async () => {
+    history.replaceState(null, "", "/");
+    installFakeApi({ "GET /me": unauth });
+    render(<App />);
+    expect(await screen.findByRole("heading", { level: 1, name: "All of Techomato, in one conversation." })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Sign in with your Techomato email" }));
+    expect(await screen.findByLabelText("Email")).toBeInTheDocument();
+    expect(location.hash).toBe("#/signin");
+  });
+
   it("shows labelled Email and Password fields when signed out", async () => {
     installFakeApi({ "GET /me": unauth });
     render(<App />);

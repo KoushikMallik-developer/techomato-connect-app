@@ -5,7 +5,7 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 async function user(browser: Browser, who: string) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
-  await page.goto("/");
+  await page.goto("/#/signin");
   await page.getByLabel("Email").fill(`${who}@techomato.com`);
   await page.getByLabel("Password").fill("right-pass");
   await page.getByRole("button", { name: "Sign in" }).click();

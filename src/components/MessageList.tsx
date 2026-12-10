@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, ty
 import { api } from "../api";
 import { conversationLabel, type Action, type Conversation, type Message, type State } from "../state";
 import MessageItem from "./MessageItem";
+import Icon from "./Icon";
 import { onMessagesKeyDown } from "../a11y";
 
 const PAGE = 50;
@@ -10,7 +11,7 @@ const day = (iso: string) => new Date(iso).toDateString();
 
 const JUMP_PAGES = 20; // a link to a message loads at most 1,000 older messages to find it
 
-export default function MessageList({ state, conv, dispatch, onEdit, onReply, editingId = null, jumpTo = null, onJumped }: {
+export default function MessageList({ state, conv, dispatch, onEdit, onReply, editingId = null, jumpTo = null, onJumped, covered = false, onDetails }: {
   state: State;
   conv: Conversation;
   dispatch: Dispatch<Action>;
@@ -19,6 +20,8 @@ export default function MessageList({ state, conv, dispatch, onEdit, onReply, ed
   editingId?: number | null;
   jumpTo?: number | null; // a message to scroll to and highlight, from a link
   onJumped?: () => void;
+  covered?: boolean; // an open huddle is on top: nothing here is being read
+  onDetails?: (tab: "members" | "about") => void; // the channel's first steps: add people, add a topic
 }) {
   const list = state.messages.get(conv.id) ?? [];
   const [hasMore, setHasMore] = useState(true);
@@ -54,20 +57,27 @@ export default function MessageList({ state, conv, dispatch, onEdit, onReply, ed
   const newest = list.reduce((n, m) => (m.pending ? n : Math.max(n, m.id)), 0);
   useEffect(() => {
     const c = latest.current;
-    if (!visible || !newest || newest <= (c.lastReadId ?? 0)) return;
+    if (!visible || covered || !newest || newest <= (c.lastReadId ?? 0)) return;
     api("POST", `/conversations/${c.id}/read`, { lastReadId: newest }).then(
       () => dispatch({ type: "conversation", conversation: { ...latest.current, unread: 0, lastReadId: newest } }),
       () => {}, // read marker is best-effort; it is retried when a newer message arrives
     );
-  }, [newest, visible, dispatch]);
+  }, [newest, visible, covered, dispatch]);
 
   // Stick to the bottom for new entries; keep position when older history is prepended.
   const last = list[list.length - 1];
   const lastKey = last?.clientId ?? last?.id;
   const atBottom = useRef(true); // someone reading older messages keeps their place
+  const [below, setBelow] = useState(0); // messages that arrived below while reading older ones
+  const toBottom = () => {
+    const el = box.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    setBelow(0);
+  };
   useLayoutEffect(() => {
     const el = box.current;
-    if (el && (atBottom.current || last?.userId === state.me.id)) el.scrollTop = el.scrollHeight;
+    if (el && (atBottom.current || last?.userId === state.me.id)) toBottom();
+    else if (last && !last.pending) setBelow((n) => n + 1);
   }, [lastKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     const el = box.current;
@@ -121,6 +131,7 @@ export default function MessageList({ state, conv, dispatch, onEdit, onReply, ed
       onScroll={(e) => {
         const el = e.currentTarget;
         atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        if (atBottom.current && below) setBelow(0);
         if (el.scrollTop === 0 && hasMore && oldest) void fetchPage(oldest);
       }}>
       {error && (
@@ -134,6 +145,12 @@ export default function MessageList({ state, conv, dispatch, onEdit, onReply, ed
         <div className="intro">
           <h2>{conv.kind === "channel" ? <>This is the very beginning of the <span className="hl">{name}</span> channel</> : <>This is the very beginning of your messages with <span className="hl">{name}</span></>}</h2>
           {conv.topic && <p className="muted">{conv.topic}</p>}
+          {conv.kind === "channel" && onDetails && !conv.archivedAt && (
+            <div className="intro-actions">
+              <button className="secondary small" onClick={() => onDetails("members")}><Icon name="people" size={16} /> Add people</button>
+              {!conv.topic && <button className="secondary small" onClick={() => onDetails("about")}><Icon name="edit" size={16} /> Add a topic</button>}
+            </div>
+          )}
         </div>
       )}
       {list.map((m, i) => {
@@ -151,6 +168,7 @@ export default function MessageList({ state, conv, dispatch, onEdit, onReply, ed
           </Fragment>
         );
       })}
+      {below > 0 && <button className="new-below" onClick={toBottom}>{below === 1 ? "1 new message" : `${below} new messages`} <Icon name="chevron" size={14} /></button>}
     </div>
   );
 }

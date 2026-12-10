@@ -1,7 +1,7 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
 
 async function signIn(page: Page, who: string) {
-  await page.goto("/");
+  await page.goto("/#/signin");
   await page.getByLabel("Email").fill(`${who}@techomato.com`);
   await page.getByLabel("Password").fill("right-pass");
   await page.getByRole("button", { name: "Sign in" }).click();
@@ -46,13 +46,13 @@ test("chat, reconnect and unread across two browsers", async ({ browser }) => {
   await expect(ana.page.getByLabel("Message Ben")).toBeVisible();
   await ana.page.getByLabel("Message Ben").fill("psst");
   await ana.page.keyboard.press("Enter");
-  await expect(ben.page.getByRole("navigation").getByLabel("1 unread")).toBeVisible({ timeout: 5000 });
+  await expect(ben.page.getByRole("navigation").getByLabel("1 unread", { exact: true })).toBeVisible({ timeout: 5000 });
   await ana.context.close();
   await ben.context.close();
 });
 
 test("keyboard only: sign in, send, switch", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/#/signin");
   await page.getByLabel("Email").focus();
   await page.keyboard.type("cara@techomato.com");
   await page.keyboard.press("Tab");
@@ -78,7 +78,7 @@ test("keyboard only: sign in, send, switch", async ({ page }) => {
 test("360 px window", async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 360, height: 740 } });
   const page = await context.newPage();
-  await page.goto("/");
+  await page.goto("/#/signin");
   await page.screenshot({ path: "e2e/screenshots/360-sign-in.png" });
   await signIn(page, "ben");
   await page.screenshot({ path: "e2e/screenshots/360-workspace.png" });

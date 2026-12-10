@@ -4,7 +4,7 @@ import { deflateSync } from "node:zlib";
 async function user(browser: Browser, who: string) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
-  await page.goto("/");
+  await page.goto("/#/signin");
   await page.getByLabel("Email").fill(`${who}@techomato.com`);
   await page.getByLabel("Password").fill("right-pass");
   await page.getByRole("button", { name: "Sign in" }).click();
@@ -99,7 +99,8 @@ test("status, photo and profile card reach others live; star, drafts and schedul
   await expect(log(ana.page).getByText(`draft ${stamp}`)).toBeVisible();
 
   // the People page and the full emoji picker
-  await ben.page.getByRole("button", { name: "People", exact: true }).click();
+  await ben.page.getByRole("button", { name: "More", exact: true }).click(); // People sits in the rail's More menu
+  await ben.page.getByRole("menuitem", { name: "People" }).click();
   await expect(ben.page.locator(".people-grid").getByRole("button", { name: /^Ana/ })).toBeVisible();
   await ben.page.screenshot({ path: "e2e/screenshots/parity-people.png" });
   await ana.page.getByRole("button", { name: "Emoji" }).click();

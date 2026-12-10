@@ -10,6 +10,9 @@ import EmojiPicker from "./EmojiPicker";
 import Attachments from "./Attachments";
 import Icon, { Avatar } from "./Icon";
 import { useMenu } from "../a11y";
+import ForwardDialog from "./Forward";
+import { ask } from "./Confirm";
+import { usePrefs } from "../prefs";
 
 const QUICK = ["✅", "👀", "🙌"]; // Slack's one-click reactions
 // The gutter of a grouped message is narrow: Slack shows "12:11" there, without AM/PM.
@@ -42,6 +45,8 @@ export default function MessageItem({ state, m, conv, dispatch, grouped = false,
   const [picking, setPicking] = useState(false);
   const [note, setNote] = useState("");
   const [more, setMore] = useState(false);
+  const [forwarding, setForwarding] = useState(false);
+  const prefs = usePrefs();
   // The toolbar joins the Tab order only while this message has focus, so Tab does not walk every message's buttons.
   const [focused, setFocused] = useState(false);
   const tab = focused ? 0 : -1;
@@ -102,7 +107,7 @@ export default function MessageItem({ state, m, conv, dispatch, grouped = false,
         <>
           {m.body && <div className="body">{renderMarkdown(m.body, namesFor(state))}{m.editedAt && <span className="edited"> (edited)</span>}</div>}
           <Attachments files={m.files ?? []} />
-          {m.preview && (
+          {m.preview && prefs.previews && (
             <div className="preview-card">
               <div className="preview-text">
                 {m.preview.site && <strong className="site">{m.preview.site}</strong>}
@@ -173,6 +178,7 @@ export default function MessageItem({ state, m, conv, dispatch, grouped = false,
                 await navigator.clipboard.writeText(`${location.origin}${location.pathname}${hash}`);
                 flash("Link copied");
               }, "Could not copy the link"); }}>Copy link</button>
+              <button role="menuitem" onClick={() => { setMore(false); setForwarding(true); }}>Forward message</button>
               {conv && !inThread && (!m.parentId || m.alsoInChannel) && (
                 <button role="menuitem" onClick={() => { setMore(false); void run(async () => {
                   const c = await api<Conversation>("POST", `/conversations/${m.conversationId}/unread`, { messageId: m.id });
@@ -186,15 +192,19 @@ export default function MessageItem({ state, m, conv, dispatch, grouped = false,
               {mine && onEdit && <button role="menuitem" aria-label={`Edit ${label}`} onClick={() => { setMore(false); onEdit(m); }}>Edit message</button>}
               {canDelete && <hr />}
               {canDelete && (
-                <button role="menuitem" className="danger-item" aria-label={`Delete ${label}`} onClick={() => { setMore(false); if (!confirm("Delete this message? This can't be undone.")) return; void run(async () => {
+                <button role="menuitem" className="danger-item" aria-label={`Delete ${label}`} onClick={() => { setMore(false); void ask("Delete message", "Are you sure you want to delete this message? This can't be undone.", "Delete").then((ok) => { if (ok) void run(async () => {
                   const gone = await api<Message>("DELETE", `/messages/${m.id}`);
                   dispatch(gone.parentId && !gone.alsoInChannel ? { type: "message/patch", message: gone } : { type: "messageEdited", conversationId: m.conversationId, message: gone });
-                }, "Could not delete the message"); }}>Delete message</button>
+                }, "Could not delete the message"); }); }}>Delete message</button>
               )}
             </div>
           )}
           {picking && <EmojiPicker onPick={(e) => void react(e, true)} onClose={() => setPicking(false)} />}
         </span>
+      )}
+      {forwarding && (
+        <ForwardDialog state={state} message={m} dispatch={dispatch} onClose={() => setForwarding(false)}
+          onSent={(to) => { setForwarding(false); flash(`Forwarded to ${to}`); }} />
       )}
       {reminding && (
         <WhenDialog title="Remind me about this" action="Set reminder" presets={remindPresets()} onClose={() => setReminding(false)}
