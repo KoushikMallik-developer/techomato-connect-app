@@ -40,7 +40,7 @@ export default function QuickSwitcher({ state, onOpen, onClose }: { state: State
 
   return (
     <Dialog title="Quick switcher" onClose={onClose}>
-      <input autoFocus aria-label="Jump to" role="combobox" aria-expanded="true" aria-controls={listId} aria-activedescendant={items[sel] ? `${listId}${items[sel].key}` : undefined} value={text} onChange={(e) => { setText(e.target.value); setAt(0); }} onKeyDown={onKey} />
+      <input autoFocus placeholder="Where would you like to go?" aria-label="Jump to" role="combobox" aria-expanded="true" aria-controls={listId} aria-activedescendant={items[sel] ? `${listId}${items[sel].key}` : undefined} value={text} onChange={(e) => { setText(e.target.value); setAt(0); }} onKeyDown={onKey} />
       <ul id={listId} role="listbox" aria-label="Results" className="switch-list">
         {items.map((i, n) => {
           const c = i.conversation;
