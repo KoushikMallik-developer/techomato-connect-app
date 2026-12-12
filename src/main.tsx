@@ -10,8 +10,13 @@ import { applyTheme, savedTheme } from "./theme";
 
 applyTheme(savedTheme()); // before the first paint, so the page never flashes the default colours
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+const start = () =>
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
+
+// `npm run demo`: run on made-up data with no backend (the branch is removed from production builds).
+if (import.meta.env.MODE === "demo") void import("./demo").then((d) => { d.installDemo(); start(); });
+else start();

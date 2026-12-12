@@ -1,0 +1,51 @@
+/* The landing page uses the app's own look: its themes' colours, Lato, the same buttons and brand tile. */
+.landing { min-height: 100vh; background: var(--bg); color: var(--text); }
+.lp-nav { position: sticky; top: 0; z-index: var(--z-raised); display: flex; align-items: center; justify-content: space-between; height: 64px; --focus: var(--focus-on-side); padding: 0 clamp(16px, 4vw, 56px); background: var(--chrome); color: var(--on-chrome); }
+.lp-nav .brand { color: var(--on-chrome); font-size: 24px; }
+.lp-signin { min-height: 44px; padding: 0 18px; background: transparent; color: var(--on-chrome); font-weight: 700; border-radius: 6px; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--on-chrome) 55%, transparent); }
+.lp-signin:hover { background: color-mix(in srgb, var(--on-chrome) 12%, transparent); }
+.lp-primary { min-height: 52px; padding: 0 26px; border-radius: 6px; font-size: 17px; font-weight: 900; background: var(--on-chrome); color: var(--chrome); }
+.lp-primary:hover { background: color-mix(in srgb, var(--on-chrome) 88%, var(--chrome)); }
+
+/* the app shown big: a real screenshot in a window with a soft, offset shadow */
+.lp-shot { margin: 0; min-width: 0; }
+.lp-shot img { display: block; width: 100%; height: auto; aspect-ratio: 1440 / 900; border-radius: 10px; background: var(--raised); box-shadow: 0 0 0 1px rgba(0, 0, 0, .12), 0 24px 48px -12px rgba(0, 0, 0, .35); }
+.lp-shot figcaption { margin-top: 12px; font-size: 13px; color: var(--faint); }
+
+.lp-hero { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.25fr); gap: clamp(28px, 4vw, 64px); align-items: center; padding: clamp(40px, 6vw, 88px) clamp(16px, 4vw, 56px) clamp(56px, 7vw, 96px); background: var(--chrome); color: var(--on-chrome); --focus: var(--focus-on-side); }
+.lp-copy h1 { font-size: clamp(44px, 5.6vw, 84px); line-height: 1.02; letter-spacing: -.03em; font-weight: 900; text-wrap: balance; }
+.lp-copy p { margin: 22px 0 32px; font-size: clamp(18px, 1.6vw, 21px); line-height: 1.5; max-width: 30em; color: color-mix(in srgb, var(--on-chrome) 88%, transparent); text-wrap: pretty; }
+.lp-copy small { display: block; margin-top: 16px; font-size: 14px; color: color-mix(in srgb, var(--on-chrome) 75%, transparent); }
+.lp-hero-shot img { animation: lp-rise .7s cubic-bezier(.16, 1, .3, 1) backwards; }
+.lp-hero-shot figcaption { color: color-mix(in srgb, var(--on-chrome) 85%, transparent); }
+@keyframes lp-rise { from { opacity: 0; transform: translateY(18px); } }
+
+.lp-scene { padding: clamp(56px, 8vw, 112px) clamp(16px, 4vw, 56px); }
+.lp-scene:nth-of-type(even) { background: var(--raised); }
+.lp-scene-in { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.3fr); gap: clamp(28px, 5vw, 80px); align-items: center; max-width: 1240px; margin: 0 auto; }
+.lp-scene.flip .lp-scene-in { grid-template-columns: minmax(0, 1.3fr) minmax(0, .8fr); }
+.lp-scene.flip .lp-text { order: 2; }
+.lp-text h2 { font-size: clamp(30px, 3.4vw, 46px); line-height: 1.1; letter-spacing: -.02em; font-weight: 900; text-wrap: balance; }
+.lp-text p { margin-top: 18px; font-size: 18px; line-height: 1.55; color: var(--muted); max-width: 28em; text-wrap: pretty; }
+
+.lp-ours { padding: clamp(56px, 8vw, 104px) clamp(16px, 4vw, 56px); background: var(--side); color: var(--side-strong); }
+.lp-ours h2, .lp-band h2 { font-size: clamp(30px, 3.6vw, 48px); line-height: 1.1; letter-spacing: -.02em; font-weight: 900; max-width: 18em; text-wrap: balance; }
+.lp-ours dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(24px, 4vw, 64px); max-width: 1240px; margin: 40px 0 0; }
+.lp-ours dl > div { padding-top: 16px; border-top: 1px solid color-mix(in srgb, var(--side-strong) 30%, transparent); }
+.lp-ours dt { font-size: 20px; font-weight: 900; margin-bottom: 8px; }
+.lp-ours dd { margin: 0; line-height: 1.55; color: var(--side-text); text-wrap: pretty; }
+
+.lp-band { display: grid; justify-items: center; gap: 24px; text-align: center; padding: clamp(56px, 8vw, 96px) 24px; background: var(--chrome); color: var(--on-chrome); --focus: var(--focus-on-side); }
+.lp-band h2 { max-width: none; }
+.lp-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 24px clamp(16px, 4vw, 56px); font-size: 14px; color: var(--muted); }
+
+@media (prefers-reduced-motion: reduce) { .lp-hero-shot img { animation: none; } }
+@media (max-width: 900px) {
+  .lp-hero, .lp-scene-in, .lp-scene.flip .lp-scene-in { grid-template-columns: 1fr; }
+  .lp-scene.flip .lp-text { order: 0; }
+  .lp-ours dl { grid-template-columns: 1fr; }
+}
+@media (max-width: 520px) {
+  .lp-primary { width: 100%; }
+  .lp-nav .brand { font-size: 20px; }
+}

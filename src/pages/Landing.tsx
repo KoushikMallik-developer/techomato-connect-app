@@ -1,110 +1,80 @@
-import { useRef } from "react";
-import Icon, { type IconName } from "../components/Icon";
+import "../landing.css";
 
 const signIn = () => void (location.hash = "#/signin");
 
-const FEATURES: { icon: IconName; title: string; text: string }[] = [
-  { icon: "hash", title: "A channel for every team", text: "Projects, teams and topics each get their own place, so the right people see the right messages, and nobody digs through email." },
-  { icon: "headphones", title: "Huddles when talking is faster", text: "Start a call from any channel or DM in one click. Turn on video, share your screen, and pick the conversation back up afterwards." },
-  { icon: "threads", title: "Threads keep things tidy", text: "Reply to one message without filling the channel. Follow a thread and Connect tells you when there is something new." },
-  { icon: "search", title: "Find anything, fast", text: "Search every message and file you can see, filter by person, channel or date, and save what matters for later." },
-];
+/** One real screenshot of the app (a sample conversation) beside a short explanation. */
+const SCENES = [
+  {
+    img: "channel", title: "A channel for every team", alt: "The #design-team channel in Connect: messages, reactions and a thread summary beside the channel list.",
+    text: "Projects, teams and topics each get their own place, public or private, so the right people see the right messages and nobody digs through email.",
+  },
+  {
+    img: "thread", title: "Threads keep the channel tidy", alt: "A message with its thread open on the right, three replies in order.",
+    text: "Reply to one message without filling the channel. Follow a thread and Connect tells you when it moves, and only then.",
+  },
+  {
+    img: "huddle", title: "Huddles when talking is faster", alt: "A huddle filling the page with two people's tiles, with mute, camera, share screen and leave buttons.",
+    text: "Start a call from any channel or direct message in one click. Turn on video, share your screen, and keep chatting beside it.",
+  },
+  {
+    img: "search", title: "Find it again", alt: "Search results for the word review, with Messages, Files, Channels and People tabs.",
+    text: "Search every message and file you can see, jump straight to the conversation, and save what matters to read later.",
+  },
+] as const;
 
-const FACTS: { icon: IconName; title: string; text: string }[] = [
-  { icon: "lock", title: "Only Techomato", text: "Sign in with your company email. Private channels and DMs stay between the people in them." },
-  { icon: "bell", title: "Notified, not interrupted", text: "Choose what notifies you per conversation, pause notifications, or set a status and step away." },
-  { icon: "screen", title: "On desktop and phone", text: "The same Connect in any modern browser, with a layout made for small screens." },
-];
-
-/** What the app looks like: a small, static picture of the workspace, drawn with the app's own colours. */
-function Preview() {
-  const line = (who: string, hue: number, text: string, time: string) => (
-    <div className="lp-msg">
-      <span className="lp-avatar" style={{ background: `hsl(${hue} 45% 32%)` }}>{who[0]}</span>
-      <div><b>{who}</b> <span className="lp-time">{time}</span><p>{text}</p></div>
-    </div>
-  );
-  return (
-    <div className="lp-preview" aria-hidden="true">
-      <div className="lp-rail"><span className="lp-tile">T</span><Icon name="home" size={18} /><Icon name="bell" size={18} /><Icon name="bookmark" size={18} /></div>
-      <div className="lp-side">
-        <strong>Techomato</strong>
-        <span className="lp-sec">Channels</span>
-        <span># general</span><span className="on"># design-team</span><span># releases</span>
-        <span className="lp-sec">Direct messages</span>
-        <span>Asha Rao</span><span>Ben Okafor</span>
-      </div>
-      <div className="lp-chat">
-        <div className="lp-head"># design-team <span className="lp-huddle"><Icon name="headphones" size={12} /> Huddle</span></div>
-        {line("Asha Rao", 210, "New onboarding screens are up for review 🎨", "10:02 AM")}
-        {line("Ben Okafor", 30, "Looks great! Left two comments in the thread.", "10:05 AM")}
-        <div className="lp-reacts"><span>👍 3</span><span>🎉 2</span><span className="lp-replies">4 replies</span></div>
-        {line("Mia Chen", 150, "Quick huddle at 11 to go through them?", "10:07 AM")}
-        <div className="lp-composer">Message #design-team</div>
-      </div>
-    </div>
-  );
-}
-
-/** The front door for signed-out visitors: what Connect is, and the way in. */
+/** The front door for signed-out visitors: what Connect is, shown with the real app, and the way in. */
 export default function Landing() {
-  const features = useRef<HTMLElement>(null);
   return (
     <div className="landing">
       <header className="lp-nav">
-        <span className="brand"><span className="team-tile" aria-hidden="true">T</span> techomato <span className="lp-product">connect</span></span>
-        <nav aria-label="Page">
-          <button className="link" onClick={() => features.current?.scrollIntoView({ behavior: "smooth" })}>Features</button>
-          <button className="secondary" onClick={signIn}>Sign in</button>
-        </nav>
+        <a className="brand" href="#/" aria-label="Techomato Connect home"><img className="brand-mark" src="/favicon.svg" alt="" width={36} height={36} /> techomato <span className="lp-product">connect</span></a>
+        <button className="lp-signin" onClick={signIn}>Sign in</button>
       </header>
 
       <main>
         <section className="lp-hero">
           <div className="lp-copy">
-            <h1>All of Techomato, in one conversation.</h1>
-            <p>Channels for every team and project, direct messages for quick questions, and huddles when it's faster to talk. Connect is where Techomato works together.</p>
-            <div className="lp-ctas">
-              <button className="big lp-primary" onClick={signIn}>Sign in with your Techomato email</button>
-              <button className="big secondary" onClick={() => features.current?.scrollIntoView({ behavior: "smooth" })}>See what's inside</button>
-            </div>
+            <h1>Where Techomato talks.</h1>
+            <p>Connect is Techomato's own chat: channels for every team, direct messages, threads and huddles, running on servers Techomato operates.</p>
+            <button className="lp-primary" onClick={signIn}>Sign in with your Techomato email</button>
+            <small>For people with a Techomato email. Your mailbox is your account.</small>
           </div>
-          <Preview />
+          <figure className="lp-shot lp-hero-shot">
+            <img src="/landing/channel.webp" width={1440} height={900} fetchPriority="high" alt="Connect's #design-team channel with messages, reactions and the channel list." />
+            <figcaption>Sample conversation in the real app.</figcaption>
+          </figure>
         </section>
 
-        <section className="lp-features" ref={features} aria-labelledby="lp-features-title">
-          <h2 id="lp-features-title">Everything your team needs to move work forward</h2>
-          <div className="lp-grid">
-            {FEATURES.map((f) => (
-              <article key={f.title} className="lp-card">
-                <span className="lp-icon"><Icon name={f.icon} size={22} /></span>
-                <h3>{f.title}</h3>
-                <p>{f.text}</p>
-              </article>
-            ))}
-          </div>
-        </section>
-
-        <section className="lp-facts" aria-label="Built for Techomato">
-          {FACTS.map((f) => (
-            <div key={f.title} className="lp-fact">
-              <Icon name={f.icon} size={20} />
-              <div><h3>{f.title}</h3><p>{f.text}</p></div>
+        {SCENES.map((s, i) => (
+          <section key={s.img} className={`lp-scene${i % 2 ? " flip" : ""}`}>
+            <div className="lp-scene-in">
+              <div className="lp-text">
+                <h2>{s.title}</h2>
+                <p>{s.text}</p>
+              </div>
+              <figure className="lp-shot">
+                <img src={`/landing/${s.img}.webp`} width={1440} height={900} alt={s.alt} loading="lazy" />
+              </figure>
             </div>
-          ))}
+          </section>
+        ))}
+
+        <section className="lp-ours">
+          <h2>Run by Techomato, opened with your mailbox.</h2>
+          <dl>
+            <div><dt>Sign-in</dt><dd>Your Techomato email and password. There is no separate Connect account to set up or forget.</dd></div>
+            <div><dt>Hosting</dt><dd>Techomato operates the servers. Your messages and files live there, not in someone else's product.</dd></div>
+            <div><dt>Privacy</dt><dd>Private channels and direct messages are shown only to the people in them.</dd></div>
+          </dl>
         </section>
 
         <section className="lp-band">
-          <h2>Your team is already talking.</h2>
-          <p>Sign in with your Techomato email and mail password to join them.</p>
-          <button className="big lp-primary-light" onClick={signIn}>Sign in to Connect</button>
+          <h2>Ready when you are.</h2>
+          <button className="lp-primary" onClick={signIn}>Sign in to Connect</button>
         </section>
       </main>
 
-      <footer className="lp-foot">
-        <span>© {new Date().getFullYear()} Techomato</span>
-        <span>Techomato Connect, the company's own chat.</span>
-      </footer>
+      <footer className="lp-foot"><span>Techomato Connect</span><span>© {new Date().getFullYear()} Techomato</span></footer>
     </div>
   );
 }

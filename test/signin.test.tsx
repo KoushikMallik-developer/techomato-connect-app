@@ -17,11 +17,17 @@ async function fill(pw = "pw") {
 }
 
 describe("sign-in", () => {
+  it("Forgot password? goes to the Techomato email reset page, since the password is the mail password", async () => {
+    installFakeApi({ "GET /me": unauth });
+    render(<App />);
+    expect(await screen.findByRole("link", { name: "Forgot password?" })).toHaveAttribute("href", "https://email.techomato.com/forgot-password");
+  });
+
   it("a signed-out visitor at the plain address sees the landing page, and its Sign in opens the sign-in page", async () => {
     history.replaceState(null, "", "/");
     installFakeApi({ "GET /me": unauth });
     render(<App />);
-    expect(await screen.findByRole("heading", { level: 1, name: "All of Techomato, in one conversation." })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Where Techomato talks." })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Sign in with your Techomato email" }));
     expect(await screen.findByLabelText("Email")).toBeInTheDocument();
     expect(location.hash).toBe("#/signin");

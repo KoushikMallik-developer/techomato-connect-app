@@ -339,10 +339,10 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
     <OpenProfile.Provider value={setProfileId}>
     <div className={`workspace${chatOpen || (narrow && side === "huddle") ? " show-chat" : ""}${narrow && side ? " show-details" : ""}`}>
       <header className="topbar">
+        <span className="brand topbar-brand"><img className="brand-mark" src="/favicon.svg" alt="" width={28} height={28} /><span className="topbar-name">techomato <span className="lp-product">connect</span></span></span>
         <button className="searchbox" onClick={() => showView("search")}><Icon name="search" size={15} /> Search Techomato</button>
       </header>
       <nav className="rail" aria-label="Workspace">
-        <span className="team-tile" aria-hidden="true">T</span>
         {railItem("Home", "home", !view || view === "threads", goHome)}
         {railItem("DMs", "message", view === "dms", () => showView("dms"), dmUnread, "unread DMs")}
         {railItem("Activity", "bell", view === "mentions", () => showView("mentions"), mentionCount)}

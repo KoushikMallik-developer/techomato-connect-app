@@ -172,8 +172,7 @@ export default function Sidebar({ state, dispatch, view, onView, onGroups, onSel
   return (
     <nav className="sidebar" aria-label="Conversations">
       <header className="team">
-        <strong>Techomato</strong>
-        <button className="icon-btn on-dark" aria-label="New message" title="New message" onClick={onNewDM}><Icon name="compose" /></button>
+        <button className="new-msg" onClick={onNewDM}><Icon name="compose" size={16} /> New message</button>
       </header>
       <div className="sidebar-scroll">
         {askable && (
