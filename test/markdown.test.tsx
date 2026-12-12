@@ -58,3 +58,13 @@ it("bare web addresses become links, without the sentence's full stop", () => {
   expect(container.querySelectorAll("a")).toHaveLength(1);
   expect(container.textContent).toBe("See https://example.com/a?b=1. Or javascript:alert(1)");
 });
+
+it("formats can be combined: bold+italic, one inside another, with strike, and in either order", () => {
+  const html = (t: string) => render(<>{renderMarkdown(t)}</>).container.innerHTML;
+  expect(html("***x***")).toBe("<p><strong><em>x</em></strong></p>");
+  expect(html("**b *i***")).toBe("<p><strong>b <em>i</em></strong></p>");
+  expect(html("*i **b***")).toBe("<p><em>i <strong>b</strong></em></p>");
+  expect(html("*i **b** t*")).toBe("<p><em>i <strong>b</strong> t</em></p>");
+  expect(html("~~**x**~~")).toBe("<p><s><strong>x</strong></s></p>");
+  expect(html("**~~x~~** and *y*")).toBe("<p><strong><s>x</s></strong> and <em>y</em></p>");
+});

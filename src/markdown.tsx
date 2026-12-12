@@ -21,8 +21,8 @@ export function trimUrl(s: string): string {
 const noNames: Names = { user: () => undefined, group: () => undefined };
 const TOKEN = /<@(\d{1,15})>|<!(here|channel)>|<!group:(\d{1,15})>/g;
 
-// mention | code | bold | strike | italic | link | bare web address — earliest match wins.
-const INLINE = /<@(\d{1,15})>|<!(here|channel)>|<!group:(\d{1,15})>|`([^`\n]+)`|\*\*(.+?)\*\*|~~(.+?)~~|\*(.+?)\*|\[([^\]\n]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>"'`]+)/;
+// mention | code | bold | strike | italic | link | bare web address — earliest match wins. A closing * run ends at its last star, and italic may hold bold, so ***x*** and **b *i*** nest.
+const INLINE = /<@(\d{1,15})>|<!(here|channel)>|<!group:(\d{1,15})>|`([^`\n]+)`|\*\*(.+?)\*\*(?!\*)|~~(.+?)~~|\*((?:[^*]|\*\*.+?\*\*)+?)\*(?!\*)|\[([^\]\n]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>"'`]+)/;
 
 /** Mention tokens as readable text: for notifications and the composer. */
 export function mentionText(text: string, names: Names = noNames): string {
