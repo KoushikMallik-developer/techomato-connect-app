@@ -33,7 +33,7 @@ export function sendMessage(dispatch: Dispatch<Action>, conv: Conversation, mess
 }
 
 type Option = { label: string; token: string; note?: string; emoji?: boolean };
-type Upload = { key: string; name: string; size: number; progress: number; file?: FileInfo; error?: string; ctl: AbortController };
+type Upload = { key: string; name: string; size: number; progress: number; preview?: string; file?: FileInfo; error?: string; ctl: AbortController };
 const MAX_FILES = 10;
 const TOKEN = /<@\d{1,15}>|<!(?:here|channel)>|<!group:\d{1,15}>/g;
 
@@ -134,15 +134,20 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
       const key = crypto.randomUUID();
       const ctl = new AbortController();
       const set = (patch: Partial<Upload>) => setUploads((l) => l.map((u) => (u.key === key ? { ...u, ...patch } : u)));
-      setUploads((l) => [...l, { key, name: f.name, size: f.size, progress: 0, ctl }]);
+      const preview = /^image\/(png|jpeg|gif|webp)$/.test(f.type) ? URL.createObjectURL(f) : undefined;
+      setUploads((l) => [...l, { key, name: f.name, size: f.size, progress: 0, preview, ctl }]);
       uploadFile(conv.id, f, (progress) => set({ progress }), ctl.signal).then(
         (file) => set({ file, progress: 1 }),
         (e) => set({ error: e instanceof Error ? e.message : "Upload failed" }),
       );
     }
   }
+  const live = useRef(uploads);
+  live.current = uploads;
+  useEffect(() => () => live.current.forEach((u) => u.preview && URL.revokeObjectURL(u.preview)), []);
   const removeUpload = (u: Upload) => {
     u.ctl.abort();
+    if (u.preview) URL.revokeObjectURL(u.preview);
     setUploads((l) => l.filter((x) => x.key !== u.key));
   };
 
@@ -155,6 +160,7 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
   const clear = () => {
     setText("");
     setPicks(new Map());
+    for (const u of uploads) if (u.preview) URL.revokeObjectURL(u.preview);
     setUploads([]);
   };
 
@@ -326,7 +332,7 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
           <ul className="uploads" aria-label="Attachments">
             {uploads.map((u) => (
               <li key={u.key} className={u.error ? "error" : undefined}>
-                <Icon name="file" size={24} />
+                {u.preview ? <img className="thumb" src={u.preview} alt="" /> : <Icon name="file" size={24} />}
                 <span className="file-text">
                   <span className="name">{u.name}</span>
                   <span className="muted">
@@ -339,7 +345,7 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
           </ul>
         )}
         <textarea ref={box} placeholder={editing ? "Edit message" : `Message ${label}`} onPaste={(e) => {
-          if (canAttach && e.clipboardData.files.length) {
+          if (canAttach && e.clipboardData.files.length && !(e.clipboardData.getData("text/plain") && e.clipboardData.getData("text/html"))) { // copied cells/web text carry both and a picture: paste the text; a Finder file has a name only
             e.preventDefault();
             addFiles([...e.clipboardData.files]);
           }

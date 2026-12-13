@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "../src/App";
@@ -61,4 +61,27 @@ it("attaching a file and sending with no text posts its id", async () => {
   await waitFor(() => expect(calls.find((c) => c.method === "POST" && c.path === "/conversations/1/messages")?.body).toMatchObject({ body: "", fileIds: [7] }));
   const log = screen.getByRole("log");
   expect(await within(log).findByText("plan.pdf")).toBeInTheDocument();
+});
+
+it("pasting a screenshot attaches it with a preview; pasting copied text with a picture pastes the text", async () => {
+  installFakeSocket();
+  fakeXhr({ id: 8, name: "shot.png", size: 4, mime: "image/png" });
+  vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:shot", revokeObjectURL: () => {} }));
+  installFakeApi({
+    "GET /me": { json: { ...user, features: { files: true, huddles: false } } },
+    "GET /users": { json: [user] },
+    "GET /conversations": { json: [general] },
+    "GET /groups": { json: [] },
+    "GET /conversations/1/messages": { json: [] },
+    "GET /conversations/1/pins": { json: [] },
+    "GET /conversations/1/files": { json: [] },
+  });
+  render(<App />);
+  const box = await screen.findByRole("textbox", { name: "Message #general" });
+  const png = new File(["x"], "shot.png", { type: "image/png" });
+  fireEvent.paste(box, { clipboardData: { files: [png], getData: (t: string) => (t === "text/html" ? "<td>cells</td>" : "cells") } });
+  expect(screen.queryByRole("list", { name: "Attachments" })).toBeNull();
+  fireEvent.paste(box, { clipboardData: { files: [png], getData: (t: string) => (t === "text/plain" ? "shot.png" : "") } }); // Finder: file name as text, no HTML
+  const list = await screen.findByRole("list", { name: "Attachments" });
+  expect(list.querySelector("img.thumb")).toHaveAttribute("src", "blob:shot");
 });
