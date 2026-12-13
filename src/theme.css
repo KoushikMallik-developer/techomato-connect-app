@@ -550,10 +550,9 @@ button.emoji:hover { background: var(--raised); }
 .box { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 16px; display: grid; gap: 12px; justify-items: start; }
 .box label { width: 100%; }
 .box input, .box select { width: 100%; }
+.box .check input { width: auto; }
 .actions-box { gap: 4px; }
 .actions-box .link { min-height: 36px; }
-.invite { display: flex; gap: 8px; }
-.invite select { flex: 1; }
 .people { display: grid; gap: 0; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .people li { display: flex; align-items: center; gap: 12px; padding: 8px 16px; }
 .people li + li { border-top: 1px solid var(--border); }
