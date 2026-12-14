@@ -48,3 +48,12 @@ The web app for Techomato Connect, Techomato's own chat. Staff sign in with thei
 3. Build variable: `VITE_API_URL=https://connect-api.<your domain>`.
 4. Domain: `connect.<your domain>`. Add a DNS record of type **AAAA**, **not proxied**.
 5. The API must be deployed first, with `WEB_ORIGIN=https://connect.<your domain>` and `COOKIE_DOMAIN` empty (see the API's README).
+
+## Native apps
+
+Two separate apps that talk to the same API; neither wraps this website.
+
+- **Windows** (`windows/`, Rust + egui): `cargo build --release`, then run `windows/target/release/techomato-connect.exe`. `cargo test` runs the unit test; with an API running, `CONNECT_TEST_SERVER=http://localhost:3000 cargo test -- --ignored` runs the sign-in/send/live test.
+- **Android** (`android/`, Kotlin + Jetpack Compose): `./gradlew assembleDebug` (JDK 17+ and the Android SDK; set `sdk.dir` in `android/local.properties`). The APK is `android/app/build/outputs/apk/debug/app-debug.apk`. Debug builds may use `http://` servers; in the emulator run `adb reverse tcp:3000 tcp:3000` and sign in to `http://localhost:3000`.
+
+Both sign in with the `X-Client: app` header and keep the returned token as a bearer (see the API README). So far: sign-in, channels and DMs, reading and sending messages, live updates. Threads, reactions, files, search, huddles and notifications are not in the native apps yet.
