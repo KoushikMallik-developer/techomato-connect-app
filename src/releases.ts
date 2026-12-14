@@ -18,9 +18,12 @@ export function pickAssets(release: { tag_name: string; assets?: Asset[] }): Lat
 }
 
 const CACHE = "connect-latest-release";
-/** Kept for the session: staff behind one office address share GitHub's 60-requests-an-hour limit. */
+/** Kept for 10 minutes: staff behind one office address share GitHub's 60-requests-an-hour limit, and a new release should show up soon. */
 const cached = (): Latest | null => {
-  try { return JSON.parse(sessionStorage.getItem(CACHE) ?? "null"); } catch { return null; }
+  try {
+    const c = JSON.parse(sessionStorage.getItem(CACHE) ?? "null");
+    return c && Date.now() - c.at < 600_000 ? c.latest : null;
+  } catch { return null; }
 };
 
 /** The newest release's files, or null if GitHub can't be reached (the buttons then open the releases page). undefined while loading. */
@@ -33,7 +36,7 @@ export function useLatestRelease(): Latest | null | undefined {
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((r) => {
         const l = pickAssets(r);
-        try { sessionStorage.setItem(CACHE, JSON.stringify(l)); } catch { /* storage blocked: just asks again next time */ }
+        try { sessionStorage.setItem(CACHE, JSON.stringify({ at: Date.now(), latest: l })); } catch { /* storage blocked: just asks again next time */ }
         if (live) setLatest(l);
       })
       .catch(() => live && setLatest(null));

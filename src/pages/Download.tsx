@@ -3,7 +3,7 @@ import { megabytes, RELEASES_PAGE, useLatestRelease, type Asset } from "../relea
 
 const signIn = () => void (location.hash = "#/signin");
 
-type App = { id: "windows" | "android"; name: string; needs: string; steps: string[]; file?: Asset };
+type App = { id: "windows" | "android" | "ios"; name: string; needs: string; steps: string[]; file?: Asset };
 
 /** The download page for signed-out visitors: one card per app, each button pointing at the newest GitHub release. */
 export default function Download() {
@@ -11,6 +11,7 @@ export default function Download() {
   const apps: App[] = [
     { id: "windows", name: "Windows", needs: "Windows 10 or 11, 64-bit", file: latest?.windows, steps: ["Download the .exe file.", "Open it. If Windows warns you, choose More info, then Run anyway. There is nothing to install.", "Sign in with your Techomato email."] },
     { id: "android", name: "Android", needs: "Android 8 or newer", file: latest?.android, steps: ["Open the downloaded .apk file on your phone.", "If Android asks, allow installs from your browser or Files app.", "Open Connect and sign in with your Techomato email."] },
+    { id: "ios", name: "iPhone", needs: "iPhone and iPad", steps: [] }, // not built yet
   ];
   return (
     <div className="landing">
@@ -28,11 +29,15 @@ export default function Download() {
             <article key={a.id} className="lp-dl-card">
               <h2>{a.name}</h2>
               <p className="lp-dl-needs">{a.needs}</p>
-              <a className="lp-dl-btn" href={a.file?.browser_download_url ?? RELEASES_PAGE} {...(a.file ? {} : { target: "_blank", rel: "noreferrer" })}>
-                {a.file ? `Download for ${a.name}` : `Get the ${a.name} app`}
-                {a.file && <small>{a.file.name} · {megabytes(a.file.size)}</small>}
-              </a>
-              <ol>{a.steps.map((s) => <li key={s}>{s}</li>)}</ol>
+              {a.id === "ios" ? (
+                <span className="lp-dl-soon">Coming soon</span>
+              ) : (
+                <a className="lp-dl-btn" href={a.file?.browser_download_url ?? RELEASES_PAGE} {...(a.file ? {} : { target: "_blank", rel: "noreferrer" })}>
+                  {a.file ? `Download for ${a.name}` : `Get the ${a.name} app`}
+                  {a.file && <small>{a.file.name} · {megabytes(a.file.size)}</small>}
+                </a>
+              )}
+              {a.steps.length > 0 && <ol>{a.steps.map((s) => <li key={s}>{s}</li>)}</ol>}
             </article>
           ))}
         </section>

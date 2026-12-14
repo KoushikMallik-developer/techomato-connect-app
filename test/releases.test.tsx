@@ -37,6 +37,8 @@ describe("the download page when GitHub can't be reached", () => {
     render(<Download />);
     expect(await screen.findByRole("link", { name: "Get the Windows app" })).toHaveAttribute("href", RELEASES_PAGE);
     expect(screen.getByRole("link", { name: "Get the Android app" })).toHaveAttribute("href", RELEASES_PAGE);
+    expect(screen.getByText("Coming soon")).toBeInTheDocument(); // iPhone has no app yet, so no link
+    expect(screen.queryByRole("link", { name: /iPhone/ })).toBeNull();
   });
 
   it("asks GitHub once per session, then reuses the answer", async () => {
@@ -48,6 +50,15 @@ describe("the download page when GitHub can't be reached", () => {
     first.unmount();
     render(<Download />);
     expect(screen.getByRole("link", { name: /Download for Windows/ })).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again once the kept answer is over ten minutes old", async () => {
+    sessionStorage.setItem("connect-latest-release", JSON.stringify({ at: Date.now() - 11 * 60_000, latest: { version: "0.1.0" } }));
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ tag_name: "v0.2.0", assets: [] }) });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<Download />);
+    expect(await screen.findByText("0.2.0")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

@@ -916,7 +916,7 @@ kbd { font: inherit; font-size: 13px; font-weight: 700; padding: 2px 6px; border
   .message .actions { top: auto; bottom: 6px; }
 }
 
-a.brand:hover { text-decoration: none; }
+a.brand:hover, a.signin-brand:hover, a.lp-dl-btn:hover, a.lp-secondary:hover { text-decoration: none; }
 /* ---------- Slack parity, round 2 ---------- */
 .new-below { position: sticky; bottom: 12px; display: flex; width: fit-content; margin: 8px auto 0; gap: 6px; border-radius: 18px; padding: 0 16px; background: var(--highlight); color: #fff; box-shadow: var(--shadow); z-index: var(--z-raised); }
 .new-below .icon { transform: rotate(0deg); }
