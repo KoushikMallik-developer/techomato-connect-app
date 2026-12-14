@@ -22,6 +22,9 @@ const quiet = (s: State, m: Message) => {
 /** Whether a new message deserves a desktop notification, by the conversation's settings. */
 export function shouldNotify(s: State, m: Message): boolean {
   if (quiet(s, m)) return false;
+  // Someone is calling the room: worth a ping whatever the channel's setting. A DM already rings (IncomingCall).
+  if (m.kind === "huddle_started") return s.conversations.get(m.conversationId)!.kind !== "dm";
+  if (m.kind === "huddle_ended") return false;
   if (mentionsMe(s, m.body)) return true;
   if (m.parentId) return false; // replies notify followers through the thread.reply event (shouldNotifyReply)
   const c = s.conversations.get(m.conversationId)!;
@@ -38,7 +41,7 @@ export function showNotification(s: State, m: Message, title: string, onClick: (
   if (typeof Notification === "undefined" || Notification.permission !== "granted" || !document.hidden) return;
   const who = s.users.get(m.userId)?.displayName ?? "Someone";
   const text = mentionText(m.body, namesFor(s)).slice(0, 140);
-  const n = new Notification(title, { body: `${who}: ${text}`, tag: `m${m.id}` });
+  const n = new Notification(title, { body: m.kind && m.kind !== "message" ? text : `${who}: ${text}`, tag: `m${m.id}` });
   n.onclick = () => {
     window.focus();
     onClick();

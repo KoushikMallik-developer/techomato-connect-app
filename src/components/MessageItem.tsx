@@ -25,7 +25,22 @@ const ago = (iso: string) => {
 };
 
 /** One message with its reactions, thread summary and actions; used by every message list. */
-export default function MessageItem({ state, m, conv, dispatch, grouped = false, onEdit, onReply, context, inThread = false, editing = false, highlight = false }: {
+export default function MessageItem(props: Parameters<typeof ChatMessage>[0]) {
+  return props.m.kind?.startsWith("huddle") ? <HuddleLine m={props.m} /> : <ChatMessage {...props} />;
+}
+
+/** "Ana started a huddle" / "Huddle ended · lasted 12 min": a line the server wrote, not a message to react to. */
+function HuddleLine({ m }: { m: Message }) {
+  return (
+    <div className="huddle-line" data-id={m.id || undefined}>
+      <Icon name="headphones" size={16} />
+      <span>{m.body}</span>
+      <time dateTime={m.createdAt}>{time(m.createdAt)}</time>
+    </div>
+  );
+}
+
+function ChatMessage({ state, m, conv, dispatch, grouped = false, onEdit, onReply, context, inThread = false, editing = false, highlight = false }: {
   state: State;
   m: Message;
   conv?: Conversation;

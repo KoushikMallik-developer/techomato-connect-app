@@ -3,7 +3,7 @@ import {
   isTrackReference, LiveKitRoom, MediaDeviceSelect, RoomAudioRenderer, TrackToggle, useIsMuted, useIsSpeaking, useParticipants, useTracks, VideoTrack,
   type TrackReferenceOrPlaceholder,
 } from "@livekit/components-react";
-import { Track } from "livekit-client";
+import { ConnectionError, ConnectionErrorReason, MediaDeviceFailure, Track } from "livekit-client";
 import { api } from "../api";
 import Icon, { Avatar } from "./Icon";
 import { playSound } from "../sounds";
@@ -115,6 +115,46 @@ function Dock({ title, onLeave, onOpen }: { title: string; onLeave: () => void; 
   );
 }
 
+/** Why my microphone or camera is not working in the call, and what to do about it. */
+export function deviceError(failure?: MediaDeviceFailure, kind?: MediaDeviceKind): string {
+  const what = kind === "videoinput" ? "camera" : kind === "audioinput" ? "microphone" : "microphone or camera";
+  switch (failure) {
+    case MediaDeviceFailure.PermissionDenied:
+      return `Connect is not allowed to use your ${what}. Allow it for this site in the browser's address bar, then try again.`;
+    case MediaDeviceFailure.NotFound:
+      return `No ${what} was found. Plug one in and try again.`;
+    case MediaDeviceFailure.DeviceInUse:
+      return `Your ${what} is in use by another app. Close that app and try again.`;
+    default:
+      return `Your ${what} could not be used.`;
+  }
+}
+
+/** What went wrong with a call, in words a person can act on; null when nothing needs saying (they chose to leave). */
+export function callError(e: Error): string | null {
+  if (!(e instanceof ConnectionError)) return `The call stopped: ${e.message}. Please try again.`;
+  switch (e.reason) {
+    case ConnectionErrorReason.Cancelled:
+      return null;
+    case ConnectionErrorReason.LeaveRequest:
+      return "You were removed from this huddle.";
+    case ConnectionErrorReason.ServerUnreachable: // the browser could not even ask the server (the "Failed to fetch" case)
+      // The same error covers an address the browser refuses to open at all (typo, or ws:// on an https page).
+      if (/failed to construct/i.test(e.message)) return "The call server address is invalid or insecure. Tell an admin.";
+      return "Could not reach the call server. Possible causes: no internet, a VPN, proxy or firewall that blocks it, a network without working IPv6 (the call server may be IPv6 only), a certificate or address problem on the server, or the server being down. Try another network, and tell an admin if it keeps happening.";
+    case ConnectionErrorReason.NotAllowed:
+      return "The call server did not accept your join (" + (e.status ?? "refused") + "). Leave and join again; if it keeps happening, tell an admin.";
+    case ConnectionErrorReason.ServiceNotFound:
+      return "The call server is not set up correctly (wrong address or version). Tell an admin.";
+    case ConnectionErrorReason.Timeout:
+      return "The call server did not answer in time. Check your connection and try again.";
+    default:
+      return /pc connection|\bICE\b/.test(e.message)
+        ? "Reached the call server, but audio and video could not start. A firewall or VPN may be blocking call traffic (UDP port 7882, TCP port 7881). Try another network."
+        : `The call could not connect: ${e.message}. Please try again.`;
+  }
+}
+
 /** The huddle I am in: stays connected while I move around; shown as a panel or a small dock. */
 export default function Huddle({ active, title, expanded, onExpand, onMinimize, onLeave, onError, chat }: {
   chat?: ReactNode; // the conversation's messages and message box, beside the call
@@ -140,7 +180,8 @@ export default function Huddle({ active, title, expanded, onExpand, onMinimize, 
   };
   return (
     <LiveKitRoom serverUrl={active.url} token={active.token} connect audio video={active.video} onConnected={() => playSound("join")} onDisconnected={leave}
-      onError={(e) => { onError(`The call could not connect: ${e.message}`); leave(); }} style={{ display: "contents" }}>
+      onMediaDeviceFailure={(f, kind) => onError(deviceError(f, kind))} // stay in the call: it still works without that device
+      onError={(e) => { const m = callError(e); if (m) onError(m); leave(); }} style={{ display: "contents" }}>
       <RoomAudioRenderer />
       <PeopleSounds />
       {expanded ? <Stage title={title} onLeave={leave} onMinimize={onMinimize} chat={chat} /> : <Dock title={title} onLeave={leave} onOpen={onExpand} />}

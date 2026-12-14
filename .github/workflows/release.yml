@@ -1,0 +1,112 @@
+# Push a tag like v0.1.0 to release: tests the web app, builds the signed Android APK and the Windows exe,
+# and publishes both on one GitHub Release once both worked. The web app is deployed separately (README → Deploy).
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]*.[0-9]*.[0-9]*'] # v1.2.3, or v1.2.3-rc1; anything else starts nothing
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  android:
+    needs: web
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # first, so a missing key fails in seconds and not after the build
+      - name: Set up the signing key
+        env:
+          KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          [ -n "$KEYSTORE" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ] || { echo "::error::Add the four RELEASE_* secrets first"; exit 1; }
+          echo "$KEYSTORE" | base64 -di > "$RUNNER_TEMP/release.jks"
+          echo "RELEASE_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
+      # Android only installs an update with a higher number: 1.2.3 becomes 1002003, so it follows the tag and not a run counter
+      - name: Version number from the tag
+        run: |
+          IFS=. read -r a b c <<< "${GITHUB_REF_NAME#v}"; c="${c%%-*}"
+          echo "VERSION_CODE=$((a * 1000000 + b * 1000 + c))" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Test and build the APK
+        working-directory: android
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          VERSION_NAME: ${{ github.ref_name }}
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleRelease
+      - run: cp android/app/build/outputs/apk/release/app-release.apk "techomato-connect_${GITHUB_REF_NAME#v}.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: techomato-connect_*.apk
+          if-no-files-found: error
+
+  windows:
+    needs: web
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows
+      - run: cargo test --release # shares its build with the next line
+      - run: cargo build --release
+      - run: cp target/release/techomato-connect.exe "techomato-connect_${GITHUB_REF_NAME#v}.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: windows/techomato-connect_*.exe
+          if-no-files-found: error
+
+  # last, and only when both builds worked, so a release never has just one of the apps
+  publish:
+    needs: [android, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" files/* --title "Techomato Connect ${GITHUB_REF_NAME#v}" --generate-notes

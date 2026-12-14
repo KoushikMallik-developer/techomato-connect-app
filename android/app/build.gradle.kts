@@ -10,9 +10,19 @@ android {
         applicationId = "com.techomato.connect"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        // The release workflow sets these from the tag and the run number; a local build keeps the defaults.
+        versionCode = System.getenv("VERSION_CODE")?.toInt() ?: 1
+        versionName = System.getenv("VERSION_NAME")?.removePrefix("v") ?: "0.1.0"
     }
+    // Release signing comes from the environment, so no key or password is in the repo; without it the release build is unsigned.
+    val keystore = System.getenv("RELEASE_KEYSTORE")
+    if (keystore != null) signingConfigs.create("release") {
+        storeFile = file(keystore)
+        storePassword = System.getenv("RELEASE_STORE_PASSWORD")
+        keyAlias = System.getenv("RELEASE_KEY_ALIAS")
+        keyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+    }
+    buildTypes { release { if (keystore != null) signingConfig = signingConfigs.getByName("release") } }
     buildFeatures { compose = true }
 }
 
@@ -23,6 +33,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("io.livekit:livekit-android:2.32.0") // huddle audio
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303") // the JVM tests have only stubs of android.org.json
 }

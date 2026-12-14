@@ -9,7 +9,14 @@ ureq = { version = "3", features = ["json"] }
 tungstenite = { version = "0.30", features = ["native-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] } # local time for messages
 uuid = { version = "1", features = ["v4"] }
+notify-rust = "4" # desktop toasts for huddle starts
+rfd = "0.15" # the native "choose a file" dialog
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] } # pictures in chat
+mime_guess = "2" # the type of a file being sent
+livekit = { version = "0.13", features = ["native-tls"] } # huddle audio
+tokio = { version = "1", features = ["rt", "macros", "time", "net"] } # LiveKit is async; one small runtime per huddle
 
 [profile.release]
 opt-level = "s"

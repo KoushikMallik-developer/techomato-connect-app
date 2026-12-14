@@ -29,6 +29,7 @@ export type Message = {
   conversationId: number;
   userId: number;
   body: string;
+  kind?: string; // absent or "message": a person wrote it; "huddle_started" / "huddle_ended": the server did
   createdAt: string;
   editedAt: string | null;
   deletedAt: string | null;

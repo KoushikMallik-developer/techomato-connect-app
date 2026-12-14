@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { renderMarkdown } from "../src/markdown";
+import MessageItem from "../src/components/MessageItem";
 import { namesFor, shouldNotify, shouldNotifyReply } from "../src/notify";
 import { initialState, reduce, type Conversation, type Message, type State } from "../src/state";
 import { user } from "./fakeApi";
@@ -54,6 +55,12 @@ it("mention chips show names, unknown ids show @unknown, my mentions are highlig
   expect(document.querySelector("b")).toBeNull(); // still no HTML
 });
 
+it("a huddle line shows the server's text, not a message with actions", () => {
+  render(<MessageItem state={world()} m={msg(60, { kind: "huddle_ended", body: "Huddle ended · lasted 12 min" })} dispatch={() => {}} />);
+  expect(screen.getByText("Huddle ended · lasted 12 min")).toBeTruthy();
+  expect(screen.queryByRole("toolbar")).toBeNull();
+});
+
 it("shouldNotify follows the conversation's settings", () => {
   const cases: [Partial<Conversation>, Partial<Message>, boolean][] = [
     [{ kind: "channel", notify: "mentions" }, {}, false],
@@ -66,6 +73,10 @@ it("shouldNotify follows the conversation's settings", () => {
     [{ kind: "channel", notify: "all" }, { parentId: 10 }, false], // replies come through thread.reply instead
     [{ kind: "channel", notify: "mentions" }, { parentId: 10, body: "<@1>" }, true], // unless they mention me
     [{ kind: "channel", notify: "mentions" }, { body: "<!here> lunch" }, true],
+    [{ kind: "channel", notify: "mentions" }, { kind: "huddle_started", body: "Asha started a huddle" }, true], // a huddle pings the channel
+    [{ kind: "channel", notify: "mentions", muted: true }, { kind: "huddle_started" }, false],
+    [{ kind: "dm", notify: "all" }, { kind: "huddle_started" }, false], // a DM huddle rings instead
+    [{ kind: "channel", notify: "all" }, { kind: "huddle_ended" }, false], // the end is only a line in the chat
   ];
   for (const [c, m, want] of cases) expect(shouldNotify(world(c), msg(50, m)), JSON.stringify([c, m])).toBe(want);
   // a reply in a followed thread: notify unless quiet, or already notified as a mention

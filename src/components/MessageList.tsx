@@ -124,6 +124,7 @@ export default function MessageList({ state, conv, dispatch, onEdit, onReply, ed
 
   return (
     <div className="messages" role="log" aria-label={`Messages in ${name}`} ref={box} tabIndex={0} aria-busy={!loaded}
+      onLoadCapture={() => atBottom.current && toBottom()} // a lazy image grows the list after the scroll; load does not bubble, so listen on the way down
       onKeyDown={(e) => {
         if (e.key === "Escape" && !(e.target as HTMLElement).closest("textarea, input, [role=menu], [role=dialog]")) markRead();
         onMessagesKeyDown(e);
@@ -156,7 +157,7 @@ export default function MessageList({ state, conv, dispatch, onEdit, onReply, ed
       {list.map((m, i) => {
         const prev = list[i - 1];
         const newDay = !prev || day(prev.createdAt) !== day(m.createdAt);
-        const grouped = !newDay && prev.userId === m.userId && new Date(m.createdAt).getTime() - new Date(prev.createdAt).getTime() < GROUP_MS;
+        const grouped = !newDay && prev.userId === m.userId && !prev.kind?.startsWith("huddle") && new Date(m.createdAt).getTime() - new Date(prev.createdAt).getTime() < GROUP_MS;
         const showNew = !marked && seen.unread > 0 && !m.pending && m.id > seen.lastReadId && m.userId !== state.me.id;
         if (showNew) marked = true;
         return (

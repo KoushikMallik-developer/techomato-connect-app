@@ -1,0 +1,6 @@
+# The LiveKit/WebRTC library links the C runtime itself; without this the link fails (LNK1169).
+[build]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# Also needed on a machine whose project path has a space (WebRTC's C++ build cannot cope with one):
+#   set CARGO_TARGET_DIR=C:\lkt     (any folder whose path has no spaces)
