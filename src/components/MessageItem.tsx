@@ -1,4 +1,4 @@
-import { useContext, useRef, useState, type Dispatch } from "react";
+import { useContext, useLayoutEffect, useRef, useState, type Dispatch } from "react";
 import { api, API } from "../api";
 import { renderMarkdown } from "../markdown";
 import { namesFor } from "../notify";
@@ -62,11 +62,19 @@ function ChatMessage({ state, m, conv, dispatch, grouped = false, onEdit, onRepl
   const [more, setMore] = useState(false);
   const [forwarding, setForwarding] = useState(false);
   const prefs = usePrefs();
-  // The toolbar joins the Tab order only while this message has focus, so Tab does not walk every message's buttons.
+  // The ⋯ button joins the Tab order only while this message has focus, so Tab does not walk every message's buttons.
   const [focused, setFocused] = useState(false);
   const tab = focused ? 0 : -1;
   const bar = useRef<HTMLSpanElement>(null);
   useMenu(bar, more, () => setMore(false));
+  // On a wide screen the menu hangs below the ⋯ button; near the bottom of the list it opens upward instead of running under the composer.
+  const [up, setUp] = useState(false);
+  useLayoutEffect(() => {
+    const menu = bar.current?.querySelector<HTMLElement>(".message-menu");
+    if (!more || !menu || getComputedStyle(menu).position !== "absolute") return setUp(false);
+    const room = menu.closest('[role="log"]')?.getBoundingClientRect().bottom ?? window.innerHeight;
+    setUp(menu.getBoundingClientRect().bottom > room);
+  }, [more]);
   const mine = m.userId === state.me.id;
   const who = state.users.get(m.userId)?.displayName ?? "Unknown";
   const label = `message from ${who} at ${time(m.createdAt)}`;
@@ -178,16 +186,19 @@ function ChatMessage({ state, m, conv, dispatch, grouped = false, onEdit, onRepl
       {note && <p role="status" className="muted">{note}</p>}
       </div>
       {live && (
-        <span className="actions" role="toolbar" aria-label={`Actions for ${label}`} ref={bar}>
-          {!archived && QUICK.map((e) => (
-            <button key={e} tabIndex={tab} className="icon-btn emoji-btn" title={`React with ${e}`} aria-label={`React with ${e} to ${label}`} onClick={() => void react(e, !mineFor(e))}>{e}</button>
-          ))}
-          {!archived && <button tabIndex={tab} className="icon-btn" title="Add reaction" aria-label={`React to ${label}`} aria-expanded={picking} onClick={() => setPicking((v) => !v)}><Icon name="smile" /></button>}
-          {onReply && !m.parentId && !inThread && <button tabIndex={tab} className="icon-btn" title="Reply in thread" aria-label={`Reply in thread to ${label}`} onClick={() => onReply(m)}><Icon name="reply" /></button>}
-          <button tabIndex={tab} className="icon-btn" title="Save for later" aria-label={`Save ${label}`} onClick={() => void run(async () => { await api("PUT", `/saved/${m.id}`); flash("Saved for later"); }, "Could not save")}><Icon name="bookmark" /></button>
+        <span className="actions" ref={bar}>
           <button tabIndex={tab} className="icon-btn" title="More actions" aria-label={`More actions for ${label}`} aria-haspopup="menu" aria-expanded={more} onClick={() => setMore((v) => !v)}><Icon name="dots" /></button>
           {more && (
-            <div className="menu message-menu" role="menu" onClick={(e) => e.target === e.currentTarget && setMore(false)}>
+            <div className={`menu message-menu${up ? " up" : ""}`} role="menu" onClick={(e) => e.target === e.currentTarget && setMore(false)}>
+              <div className="menu-quick" role="group" aria-label="Quick actions">
+                {!archived && QUICK.map((e) => (
+                  <button key={e} role="menuitem" className="icon-btn emoji-btn" title={`React with ${e}`} aria-label={`React with ${e} to ${label}`} onClick={() => { setMore(false); void react(e, !mineFor(e)); }}>{e}</button>
+                ))}
+                {!archived && <button role="menuitem" className="icon-btn" title="Add reaction" aria-label={`React to ${label}`} onClick={() => { setMore(false); setPicking(true); }}><Icon name="smile" /></button>}
+                {onReply && !m.parentId && !inThread && <button role="menuitem" className="icon-btn" title="Reply in thread" aria-label={`Reply in thread to ${label}`} onClick={() => { setMore(false); onReply(m); }}><Icon name="reply" /></button>}
+                <button role="menuitem" className="icon-btn" title="Save for later" aria-label={`Save ${label}`} onClick={() => { setMore(false); void run(async () => { await api("PUT", `/saved/${m.id}`); flash("Saved for later"); }, "Could not save"); }}><Icon name="bookmark" /></button>
+              </div>
+              <hr />
               <button role="menuitem" onClick={() => { setMore(false); void run(async () => {
                 const hash = m.parentId && !m.alsoInChannel ? `#/c/${m.conversationId}/t/${m.parentId}` : `#/c/${m.conversationId}/m/${m.id}`;
                 await navigator.clipboard.writeText(`${location.origin}${location.pathname}${hash}`);

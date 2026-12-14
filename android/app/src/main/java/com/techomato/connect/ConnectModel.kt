@@ -25,7 +25,12 @@ import java.net.URLEncoder
 private const val SIGNED_OUT = 4401
 
 /** One person in the huddle I am in. */
-data class Member(val name: String, val speaking: Boolean, val muted: Boolean, val me: Boolean)
+data class Member(
+    val name: String, val speaking: Boolean, val muted: Boolean, val me: Boolean,
+    val id: String = name, // ties a person to their camera tile
+    val camera: io.livekit.android.room.track.VideoTrack? = null,
+    val screen: io.livekit.android.room.track.VideoTrack? = null,
+)
 
 /** The huddle I am in or joining. */
 class Call(val conversationId: Long, val members: List<Member> = listOf(), val note: String = "", val muted: Boolean = false, val connected: Boolean = false)
@@ -54,7 +59,6 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
     // shortcut: the token sits in app-private preferences; move it to the Keystore before a store release.
     private val prefs = app.getSharedPreferences("connect", 0)
 
-    var server by mutableStateOf(prefs.getString("server", "https://connect-api.techomato.com")!!)
     var busy by mutableStateOf(false)
     val attach = mutableStateMapOf<Long, List<FileRef>>() // per conversation, uploaded files waiting to go with the next message
     var uploading by mutableStateOf(setOf<Long>())
@@ -99,10 +103,13 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
     private var socket: WebSocket? = null
 
     init {
+        val old = prefs.getString("server", null) // older builds saved the server at every sign-in
+        if (old != null) prefs.edit().remove("server").apply()
+        if (!keepToken(old)) forget()
         val token = prefs.getString("token", null)
         if (token != null) {
             restoring = true
-            viewModelScope.launch { start(Api(server, token)) { it.me() }; restoring = false }
+            viewModelScope.launch { start(Api(SERVER, token)) { it.me() }; restoring = false }
         }
     }
 
@@ -111,14 +118,11 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
     fun signIn(email: String, password: String) {
         busy = true
         error = ""
-        val base = server.trim().trimEnd('/')
-        if (!secure(base)) { error = "Use an https:// server address (http is only for localhost)"; busy = false; return }
         viewModelScope.launch {
-            io { Api(base).login(email, password) }
+            io { Api(SERVER).login(email, password) }
                 .onSuccess { (user, token) ->
-                    prefs.edit().putString("server", base).putString("token", token).apply()
-                    server = base
-                    start(Api(base, token)) { user }
+                    prefs.edit().putString("token", token).apply()
+                    start(Api(SERVER, token)) { user }
                 }
                 .onFailure { error = it.message ?: "Could not sign in" }
             busy = false
@@ -376,8 +380,13 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
                 while (call?.conversationId == conversationId && room === r) {
                     val local = r.localParticipant
                     val on = local.isMicrophoneEnabled
-                    val members = listOf(Member(local.name ?: me?.displayName.orEmpty(), local.isSpeaking && on, !on, true)) +
-                        r.remoteParticipants.values.map { Member(it.name ?: "Someone", it.isSpeaking, !it.isMicrophoneEnabled, false) }
+                    fun video(p: io.livekit.android.room.participant.Participant, source: io.livekit.android.room.track.Track.Source) =
+                        p.getTrackPublication(source)?.takeIf { !it.muted }?.track as? io.livekit.android.room.track.VideoTrack
+                    val members = listOf(Member(local.name ?: me?.displayName.orEmpty(), local.isSpeaking && on, !on, true, "me")) +
+                        r.remoteParticipants.values.map {
+                            Member(it.name ?: "Someone", it.isSpeaking, !it.isMicrophoneEnabled, false, it.identity?.value ?: it.name.orEmpty(),
+                                video(it, io.livekit.android.room.track.Track.Source.CAMERA), video(it, io.livekit.android.room.track.Track.Source.SCREEN_SHARE))
+                        }
                     call = call?.let { Call(it.conversationId, members, it.note, !on, true) }
                     if (beat++ % 38 == 0 && beat > 1) io { session.act("POST", "/conversations/$conversationId/huddle/heartbeat") } // about every 15 s
                     delay(400)
@@ -390,8 +399,18 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** The huddle window: open, which tile I picked ("grid" = everyone), and whether it fills the screen. */
+    var stageOpen by mutableStateOf(false)
+    var stagePick by mutableStateOf<String?>(null)
+    var maximized by mutableStateOf(false)
+
+    fun toggleStage() { stageOpen = !stageOpen; if (!stageOpen) maximized = false }
+    fun initRenderer(v: io.livekit.android.renderer.TextureViewRenderer) { room?.initVideoRenderer(v) }
+    private fun resetStage() { stageOpen = false; stagePick = null; maximized = false }
+
     private suspend fun leaveCleanup(session: Api, conversationId: Long, r: io.livekit.android.room.Room) {
         if (room === r) { room = null; if (call?.conversationId == conversationId) call = null }
+        resetStage()
         runCatching { r.disconnect(); r.release() }
         val app = getApplication<Application>()
         app.stopService(android.content.Intent(app, HuddleService::class.java))
@@ -400,6 +419,7 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
 
     fun leaveHuddle() {
         val c = call ?: return
+        resetStage()
         if (room == null) { call = null; val session = api; if (session != null) viewModelScope.launch { io { session.act("POST", "/conversations/${c.conversationId}/huddle/leave") } } }
         else call = null // the huddle's loop sees this, and cleans up
     }
@@ -609,3 +629,6 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
         if (session != null) viewModelScope.launch { io { session.logout() } }
     }
 }
+
+/** A saved sign-in is only good for the server it came from: the fixed one, or an older build that saved nothing. */
+internal fun keepToken(oldServer: String?) = oldServer == null || oldServer.trimEnd('/') == SERVER

@@ -20,7 +20,7 @@ const TITLES: Record<ListKind, string> = { threads: "Threads", mentions: "Activi
 const EMPTY: Record<ListKind, string> = {
   threads: "Threads you follow show up here.",
   mentions: "When someone mentions you, you'll see it here.",
-  saved: "Save messages from their toolbar to come back to them later.",
+  saved: "Save messages from their ⋯ menu to come back to them later.",
   search: "",
 };
 const SEARCH_TABS = ["messages", "files", "channels", "people"] as const;

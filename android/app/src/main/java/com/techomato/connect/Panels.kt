@@ -1,6 +1,22 @@
 package com.techomato.connect
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -52,17 +68,41 @@ internal fun channelName(raw: String): String =
 /** The first [n] characters of a message, on one line. */
 internal fun snippet(s: String, n: Int): String = s.replace('\n', ' ').let { if (it.length <= n) it else it.take(n) + "…" }
 
+/** A dialog: a title, the content (which scrolls), and [actions] pinned below it so they stay in reach with the keyboard open or large text. */
 @Composable
-private fun Sheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun Sheet(title: String, onDismiss: () -> Unit, model: ConnectModel? = null, actions: (@Composable RowScope.() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+    if (model != null) LaunchedEffect(Unit) { model.error = "" }
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(16.dp)) {
-            Column(Modifier.padding(16.dp).heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
-                Text(title, style = MaterialTheme.typography.titleMedium, color = LocalPal.current.brand, fontWeight = FontWeight.Black)
-                content()
+            Column(Modifier.padding(16.dp)) {
+                Column(Modifier.weight(1f, fill = false).heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+                    Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium, color = LocalPal.current.brand, fontWeight = FontWeight.Black)
+                    // a failure belongs here, not on the screen under the dialog
+                    if (model != null && model.error.isNotEmpty()) Text(model.error, Modifier.padding(top = 8.dp), color = LocalPal.current.errorText)
+                    content()
+                }
+                if (actions != null) Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically, content = actions)
             }
         }
     }
 }
+
+/** "Loading…" while the list is coming; if it failed (the error shows above), a way to try again. */
+@Composable
+private fun Loading(model: ConnectModel, retry: () -> Unit) {
+    if (model.error.isEmpty()) Row(Modifier.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        Text("  Loading…")
+    } else TextButton({ model.error = ""; retry() }) { Text("Try again") }
+}
+
+/** Asks before something that cannot be undone. */
+@Composable
+private fun ConfirmDialog(title: String, yes: String, onYes: () -> Unit, onNo: () -> Unit) = AlertDialog(
+    onDismissRequest = onNo, title = { Text(title) }, text = { Text("This cannot be undone.") },
+    confirmButton = { TextButton(onYes) { Text(yes, color = LocalPal.current.errorText, fontWeight = FontWeight.Bold) } },
+    dismissButton = { TextButton(onNo) { Text("Cancel") } },
+)
 
 /** Pick people from everyone in the workspace (except me and [skip]); [max] caps how many. */
 @Composable
@@ -71,19 +111,20 @@ internal fun PeopleDialog(model: ConnectModel, title: String, skip: Set<Long>, m
     var filter by remember { mutableStateOf("") }
     val people = model.people.filter { (id, name) -> id != model.me?.id && id !in skip && name.contains(filter.trim(), ignoreCase = true) }
         .entries.sortedBy { it.value.lowercase() }
-    Sheet(title, onDismiss) {
-        OutlinedTextField(filter, { filter = it }, Modifier.fillMaxWidth().padding(top = 8.dp), placeholder = { Text("Search people") }, singleLine = true)
-        for ((id, name) in people) Row(Modifier.fillMaxWidth().clickable {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Sheet(title, onDismiss, model, actions = {
+        TextButton(onDismiss) { Text("Cancel") }
+        Button({ onDone(picked.toList()); onDismiss() }, enabled = picked.isNotEmpty()) { Text(action) }
+    }) {
+        OutlinedTextField(filter, { filter = it }, Modifier.fillMaxWidth().padding(top = 8.dp).focusRequester(focus), placeholder = { Text("Search people") }, singleLine = true)
+        for ((id, name) in people) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(id in picked, role = Role.Checkbox) {
             picked = if (id in picked) picked - id else if (picked.size < max) picked + id else picked
         }, verticalAlignment = Alignment.CenterVertically) {
             Checkbox(id in picked, null, Modifier.padding(8.dp))
             Text(name)
         }
         Text("${picked.size} chosen (up to $max)", style = MaterialTheme.typography.bodySmall)
-        Row {
-            TextButton(onDismiss) { Text("Cancel") }
-            Button({ onDone(picked.toList()); onDismiss() }, enabled = picked.isNotEmpty()) { Text(action) }
-        }
     }
 }
 
@@ -93,18 +134,18 @@ internal fun NewChannelDialog(model: ConnectModel, onDismiss: () -> Unit) {
     var topic by remember { mutableStateOf("") }
     var private by remember { mutableStateOf(false) }
     val clean = channelName(name)
-    Sheet("New channel", onDismiss) {
+    Sheet("New channel", onDismiss, model, actions = {
+        TextButton(onDismiss) { Text("Cancel") }
+        Button({ model.newChannel(clean, topic.trim(), private); onDismiss() }, enabled = clean.isNotEmpty()) { Text("Create") }
+    }) {
         OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Name") }, placeholder = { Text("design-team") }, singleLine = true)
         if (name.isNotEmpty() && clean != name) Text("It will be called #$clean", style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(topic, { topic = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Topic (optional)") }, singleLine = true)
-        Row(Modifier.fillMaxWidth().clickable { private = !private }, verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(private, role = Role.Checkbox) { private = it }, verticalAlignment = Alignment.CenterVertically) {
             Checkbox(private, null, Modifier.padding(8.dp))
             Text("Private: only people you add can see it")
         }
-        Row {
-            TextButton(onDismiss) { Text("Cancel") }
-            Button({ model.newChannel(clean, topic.trim(), private); onDismiss() }, enabled = clean.isNotEmpty()) { Text("Create") }
-        }
+        if (clean.isEmpty()) Text("Give the channel a name to create it.", style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -112,10 +153,12 @@ internal fun NewChannelDialog(model: ConnectModel, onDismiss: () -> Unit) {
 internal fun BrowseDialog(model: ConnectModel, onDismiss: () -> Unit) {
     var filter by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { model.loadBrowse() }
-    Sheet("Browse channels", onDismiss) {
-        OutlinedTextField(filter, { filter = it }, Modifier.fillMaxWidth().padding(top = 8.dp), placeholder = { Text("Filter") }, singleLine = true)
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Sheet("Browse channels", onDismiss, model) {
+        OutlinedTextField(filter, { filter = it }, Modifier.fillMaxWidth().padding(top = 8.dp).focusRequester(focus), placeholder = { Text("Filter") }, singleLine = true)
         val list = model.browse
-        if (list == null) Text("Loading…", Modifier.padding(top = 8.dp))
+        if (list == null) Loading(model) { model.loadBrowse() }
         else for (c in list.filter { it.name.orEmpty().contains(filter.trim(), ignoreCase = true) }) {
             val joined = model.conversations.any { it.id == c.id }
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -136,8 +179,10 @@ internal fun SearchDialog(model: ConnectModel, onDismiss: () -> Unit) {
     var query by remember { mutableStateOf("") }
     val go = { if (query.isNotBlank()) model.search(query.trim()) }
     LaunchedEffect(Unit) { model.clearSearch() }
-    Sheet("Search", onDismiss) {
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true,
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Sheet("Search", onDismiss, model) {
+        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(top = 8.dp).focusRequester(focus), singleLine = true,
             placeholder = { Text("Words, in:channel, from:name, has:file") },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { go() }))
         val jump = if (query.isBlank()) listOf() else model.conversations.filter { title(it, model).contains(query.trim(), ignoreCase = true) }.take(5)
@@ -164,6 +209,7 @@ internal fun DetailsDialog(model: ConnectModel, c: Conversation, onDismiss: () -
     var adding by remember { mutableStateOf(false) }
     var marking by remember { mutableStateOf(false) }
     var archiving by remember { mutableStateOf(false) }
+    var leaving by remember { mutableStateOf(false) }
     var markTitle by remember { mutableStateOf("") }
     var markUrl by remember { mutableStateOf("") }
     val links = LocalUriHandler.current
@@ -175,7 +221,10 @@ internal fun DetailsDialog(model: ConnectModel, c: Conversation, onDismiss: () -
         confirmButton = { TextButton({ archiving = false; model.archive(c); onDismiss() }) { Text("Archive") } },
         dismissButton = { TextButton({ archiving = false }) { Text("Cancel") } },
     )
-    Sheet(title(c, model), onDismiss) {
+    if (leaving) ConfirmDialog(
+        if (c.isPrivate) "Leave ${title(c, model)}? It is private, so you need an invitation to come back." else "Leave ${title(c, model)}? You can join again from Browse channels.",
+        "Leave", { leaving = false; model.leave(c); onDismiss() }, { leaving = false })
+    Sheet(title(c, model), onDismiss, model) {
         if (c.isPrivate && channel) Text("Private channel", style = MaterialTheme.typography.bodySmall)
         if (c.archived) Text("Archived", style = MaterialTheme.typography.bodySmall)
         if (channel) {
@@ -184,17 +233,17 @@ internal fun DetailsDialog(model: ConnectModel, c: Conversation, onDismiss: () -
         }
         Text("Notifications", Modifier.padding(top = 12.dp), fontWeight = FontWeight.Bold)
         for ((value, label) in listOf("all" to "Every message", "mentions" to "Mentions only", "nothing" to "Nothing")) {
-            Row(Modifier.fillMaxWidth().clickable { model.setPrefs(c, notify = value) }, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(c.notify == value, role = Role.RadioButton) { model.setPrefs(c, notify = value) }, verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(c.notify == value, null, Modifier.padding(8.dp)); Text(label)
             }
         }
-        Row(Modifier.fillMaxWidth().clickable { model.setPrefs(c, muted = !c.muted) }, verticalAlignment = Alignment.CenterVertically) { Checkbox(c.muted, null, Modifier.padding(8.dp)); Text("Mute") }
-        Row(Modifier.fillMaxWidth().clickable { model.setPrefs(c, starred = !c.starred) }, verticalAlignment = Alignment.CenterVertically) { Checkbox(c.starred, null, Modifier.padding(8.dp)); Text("Star") }
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(c.muted, role = Role.Checkbox) { model.setPrefs(c, muted = !c.muted) }, verticalAlignment = Alignment.CenterVertically) { Checkbox(c.muted, null, Modifier.padding(8.dp)); Text("Mute") }
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(c.starred, role = Role.Checkbox) { model.setPrefs(c, starred = !c.starred) }, verticalAlignment = Alignment.CenterVertically) { Checkbox(c.starred, null, Modifier.padding(8.dp)); Text("Star") }
 
         if (model.sections.isNotEmpty()) {
             Text("Sidebar section", Modifier.padding(top = 12.dp), fontWeight = FontWeight.Bold)
             for ((id, label) in listOf<Pair<Long?, String>>(null to "None") + model.sections.map { it.id to it.name }) {
-                Row(Modifier.fillMaxWidth().clickable { model.setSection(c, id) }, verticalAlignment = Alignment.CenterVertically) { RadioButton(c.sectionId == id, null, Modifier.padding(8.dp)); Text(label) }
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(c.sectionId == id, role = Role.RadioButton) { model.setSection(c, id) }, verticalAlignment = Alignment.CenterVertically) { RadioButton(c.sectionId == id, null, Modifier.padding(8.dp)); Text(label) }
             }
         }
         Text("People (${c.memberIds.size})", Modifier.padding(top = 12.dp), fontWeight = FontWeight.Bold)
@@ -225,8 +274,8 @@ internal fun DetailsDialog(model: ConnectModel, c: Conversation, onDismiss: () -
             }
         }
         if (channel && !general) Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton({ model.leave(c); onDismiss() }) { Text("Leave channel") }
-            if (!c.archived) TextButton({ archiving = true }) { Text("Archive channel") }
+            TextButton({ leaving = true }) { Text("Leave channel", color = LocalPal.current.errorText) }
+            if (!c.archived) TextButton({ archiving = true }) { Text("Archive channel", color = LocalPal.current.errorText) }
         }
     }
 }
@@ -263,24 +312,30 @@ private fun MessageLine(model: ConnectModel, m: Message, note: String, button: S
 }
 
 @Composable
-internal fun ListsDialog(model: ConnectModel, onDismiss: () -> Unit) {
-    var tab by remember { mutableStateOf(0) }
+internal fun ListsDialog(model: ConnectModel, start: Int, onDismiss: () -> Unit) {
+    var tab by remember { mutableStateOf(start) }
     LaunchedEffect(Unit) { model.loadLists() }
     val close = { model.closeLists(); onDismiss() }
-    Sheet("Saved items and activity", close) {
+    var ask by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    ask?.let { (what, act) -> ConfirmDialog(what, "Delete", { ask = null; act() }, { ask = null }) }
+    val pal = LocalPal.current
+    Sheet("Saved items and activity", close, model) {
         Row(Modifier.horizontalScroll(rememberScrollState())) {
-            for ((i, n) in listOf("Saved", "Reminders", "Scheduled", "Threads", "Mentions").withIndex()) TextButton({ tab = i }) {
-                Text(n, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal)
+            for ((i, n) in listOf("Saved", "Reminders", "Scheduled", "Threads", "Mentions").withIndex()) Column(
+                Modifier.heightIn(min = 48.dp).tap(role = Role.Tab, selected = tab == i) { tab = i }.padding(horizontal = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Text(n, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal, color = if (tab == i) pal.brand else pal.text)
+                Box(Modifier.height(2.dp).fillMaxWidth().background(if (tab == i) pal.brand else Color.Transparent))
             }
         }
         val l = model.lists
-        if (l == null) { Text("Loading…"); return@Sheet }
+        if (l == null) { Loading(model) { model.loadLists() }; return@Sheet }
         when (tab) {
             0 -> { if (l.saved.isEmpty()) Text("Nothing saved. Use a message's menu to save it for later.")
                 for (m in l.saved) { MessageLine(model, m, "", "Open") { model.open(m.conversationId); close() }; TextButton({ model.unsave(m) }) { Text("Remove") } } }
             1 -> { if (l.reminders.isEmpty()) Text("No reminders.")
                 for (r in l.reminders) { MessageLine(model, r.message, if (r.done) " · reminder went off ${local(r.remindAt)}" else " · reminds you ${local(r.remindAt)}", "Open") { model.open(r.message.conversationId); close() }
-                    TextButton({ model.removeReminder(r) }) { Text("Delete") } } }
+                    TextButton({ ask = "Delete this reminder?" to { model.removeReminder(r) } }) { Text("Delete", color = pal.errorText) } } }
             2 -> { if (l.scheduled.isEmpty()) Text("No scheduled messages.")
                 for (m in l.scheduled) Column(Modifier.padding(top = 10.dp)) {
                     Text("${model.conversations.firstOrNull { it.id == m.conversationId }?.let { title(it, model) }.orEmpty()} · sends ${local(m.sendAt)}", style = MaterialTheme.typography.bodySmall)
@@ -304,26 +359,28 @@ internal fun ProfileDialog(model: ConnectModel, onDismiss: () -> Unit) {
     var status by remember { mutableStateOf(me.statusText) }
     var emoji by remember { mutableStateOf(me.statusEmoji) }
     val pick = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri -> if (uri != null) model.setAvatar(uri) }
-    Sheet("Your profile", onDismiss) {
+    var ask by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    ask?.let { (what, act) -> ConfirmDialog(what, "Remove", { ask = null; act() }, { ask = null }) }
+    Sheet("Your profile", onDismiss, model, actions = {
+        TextButton(onDismiss) { Text("Cancel") }
+        Button({ model.saveProfile(name.trim(), title.trim(), status.trim(), emoji.trim()); onDismiss() }, enabled = name.isNotBlank()) { Text("Save") }
+    }) {
         for ((label, value, set) in listOf<Triple<String, String, (String) -> Unit>>(Triple("Name", name) { name = it }, Triple("Title", title) { title = it },
             Triple("Status", status) { status = it }, Triple("Status emoji (one)", emoji) { emoji = it }))
             OutlinedTextField(value, set, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text(label) }, singleLine = true)
-        Row { TextButton({ pick.launch("image/*") }) { Text("Choose picture…") }; TextButton({ model.removeAvatar() }) { Text("Remove picture") } }
-        Row {
-            TextButton(onDismiss) { Text("Cancel") }
-            Button({ model.saveProfile(name.trim(), title.trim(), status.trim(), emoji.trim()); onDismiss() }, enabled = name.isNotBlank()) { Text("Save") }
-        }
+        Row { TextButton({ pick.launch("image/*") }) { Text("Choose picture…") }; TextButton({ ask = "Remove your picture?" to { model.removeAvatar() } }) { Text("Remove picture") } }
+        if (name.isBlank()) Text("Your name can't be empty.", color = LocalPal.current.errorText, style = MaterialTheme.typography.bodySmall)
     }
 }
 
 @Composable
 internal fun PreferencesDialog(model: ConnectModel, onDismiss: () -> Unit) {
-    Sheet("Preferences", onDismiss) {
+    Sheet("Preferences", onDismiss, model) {
         Text("Theme", Modifier.padding(top = 8.dp), fontWeight = FontWeight.Bold)
         for ((value, label) in listOf("system" to "Same as the phone", "light" to "Light", "dark" to "Dark")) {
-            Row(Modifier.fillMaxWidth().clickable { model.chooseTheme(value) }, verticalAlignment = Alignment.CenterVertically) { RadioButton(model.theme == value, null, Modifier.padding(8.dp)); Text(label) }
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(model.theme == value, role = Role.RadioButton) { model.chooseTheme(value) }, verticalAlignment = Alignment.CenterVertically) { RadioButton(model.theme == value, null, Modifier.padding(8.dp)); Text(label) }
         }
-        Row(Modifier.fillMaxWidth().clickable { model.chooseNotifications(!model.notifications) }, verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(model.notifications, role = Role.Checkbox) { model.chooseNotifications(!model.notifications) }, verticalAlignment = Alignment.CenterVertically) {
             Checkbox(model.notifications, null, Modifier.padding(8.dp)); Text("Notifications (huddles and reminders)")
         }
         Text("Per-conversation settings are in each conversation's Details.", style = MaterialTheme.typography.bodySmall)
@@ -337,38 +394,43 @@ internal fun GroupsDialog(model: ConnectModel, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var openGroup by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(Unit) { model.loadGroups() }
-    Sheet("User groups", onDismiss) {
+    var ask by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    ask?.let { (what, act) -> ConfirmDialog(what, "Delete", { ask = null; act() }, { ask = null }) }
+    Sheet("User groups", onDismiss, model) {
         val list = model.groups
-        if (list == null) Text("Loading…")
+        if (list == null) Loading(model) { model.loadGroups() }
         else {
             if (list.isEmpty()) Text("No groups yet. Mention a group as @handle to notify everyone in it.")
             for (g in list) {
                 Text("@${g.handle} · ${g.name} (${g.memberIds.size} people)", Modifier.fillMaxWidth().clickable { openGroup = if (openGroup == g.id) null else g.id }.padding(vertical = 10.dp), fontWeight = FontWeight.Bold)
                 if (openGroup == g.id) {
-                    for ((id, n) in model.people.entries.sortedBy { it.value.lowercase() }) Row(Modifier.fillMaxWidth().clickable { model.groupMember(g, id, id !in g.memberIds) }, verticalAlignment = Alignment.CenterVertically) {
+                    for ((id, n) in model.people.entries.sortedBy { it.value.lowercase() }) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(id in g.memberIds, role = Role.Checkbox) { model.groupMember(g, id, id !in g.memberIds) }, verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(id in g.memberIds, null, Modifier.padding(8.dp)); Text(n)
                     }
-                    TextButton({ model.deleteGroup(g) }) { Text("Delete group") }
+                    TextButton({ ask = "Delete @${g.handle}?" to { model.deleteGroup(g) } }) { Text("Delete group", color = LocalPal.current.errorText) }
                 }
             }
         }
         OutlinedTextField(handle, { handle = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("New group handle") }, singleLine = true)
         OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth().padding(top = 4.dp), label = { Text("Name") }, singleLine = true)
         Button({ model.newGroup(handle.trim().trimStart('@').lowercase(), name.trim()); handle = ""; name = "" }, Modifier.padding(top = 4.dp), enabled = handle.isNotBlank() && name.isNotBlank()) { Text("Create group") }
+        if (handle.isBlank() || name.isBlank()) Text("A group needs both a handle and a name.", style = MaterialTheme.typography.bodySmall)
     }
 }
 
 @Composable
 internal fun SectionsDialog(model: ConnectModel, onDismiss: () -> Unit) {
     var new by remember { mutableStateOf("") }
-    Sheet("Sidebar sections", onDismiss) {
+    var ask by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    ask?.let { (what, act) -> ConfirmDialog(what, "Delete", { ask = null; act() }, { ask = null }) }
+    Sheet("Sidebar sections", onDismiss, model) {
         if (model.sections.isEmpty()) Text("No sections. Add one to group conversations in your list.")
         for (sec in model.sections) {
             var text by remember(sec.id, sec.name) { mutableStateOf(sec.name) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(text, { text = it }, Modifier.weight(1f), singleLine = true)
                 if (text.isNotBlank() && text.trim() != sec.name) TextButton({ model.renameSection(sec, text.trim()) }) { Text("Rename") }
-                TextButton({ model.deleteSection(sec) }) { Text("Delete") }
+                TextButton({ ask = "Delete the section ${sec.name}?" to { model.deleteSection(sec) } }) { Text("Delete", color = LocalPal.current.errorText) }
             }
         }
         OutlinedTextField(new, { new = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("New section") }, singleLine = true)

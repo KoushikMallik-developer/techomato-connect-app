@@ -67,12 +67,12 @@ it("menus move with ↑/↓ and Escape returns focus to the button that opened t
   expect(add).toHaveFocus();
 });
 
-it("the message list is one Tab stop: ↑/↓ pick a message, then Tab reaches its toolbar", async () => {
+it("the message list is one Tab stop: ↑/↓ pick a message, then Tab reaches its ⋯ button", async () => {
   installFakeApi(routes([msg(1, 2, "first"), msg(2, 2, "second")]));
   render(<App />);
   await screen.findByText("second");
-  const reply = screen.getAllByRole("button", { name: /^Reply in thread/ });
-  expect(reply.every((b) => b.tabIndex === -1)).toBe(true); // not Tab stops until their message is chosen
+  const dots = screen.getAllByRole("button", { name: /^More actions/ });
+  expect(dots.every((b) => b.tabIndex === -1)).toBe(true); // not Tab stops until their message is chosen
   const log = screen.getByRole("log", { name: "Messages in #general" });
   log.focus();
   await userEvent.keyboard("{ArrowUp}");
@@ -82,5 +82,5 @@ it("the message list is one Tab stop: ↑/↓ pick a message, then Tab reaches i
   const first = screen.getByText("first").closest(".message")!;
   expect(first).toHaveFocus();
   await userEvent.tab();
-  expect(first).toContainElement(document.activeElement as HTMLElement); // into this message's toolbar
+  expect(first).toContainElement(document.activeElement as HTMLElement); // into this message's ⋯ button
 });

@@ -2,6 +2,7 @@
 use eframe::egui::{self, Color32};
 
 pub struct Pal {
+    pub chrome: Color32, // the top bar and the rail
     pub side: Color32, pub side_active: Color32, pub side_active_text: Color32, // the channel list
     pub bg: Color32, pub surface: Color32, pub raised: Color32, pub text: Color32, pub muted: Color32,
     pub border: Color32, pub field: Color32,
@@ -14,11 +15,11 @@ const fn c(rgb: u32) -> Color32 { Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8
 
 pub fn pal(dark: bool) -> Pal {
     if dark {
-        Pal { side: c(0x19171D), side_active: c(0x1164A3), side_active_text: c(0xFFFFFF), bg: c(0x1A1D21), surface: c(0x222529), raised: c(0x27292D),
+        Pal { chrome: c(0x1A1D21), side: c(0x19171D), side_active: c(0x1164A3), side_active_text: c(0xFFFFFF), bg: c(0x1A1D21), surface: c(0x222529), raised: c(0x27292D),
               text: c(0xD1D2D3), muted: c(0xABABAD), border: c(0x35373B), field: c(0x737578), primary: c(0x007A5A), brand: c(0x1164A3),
               link: c(0x1D9BD1), highlight: c(0x1164A3), error_text: c(0xF4729A), badge: c(0xCD2553) }
     } else {
-        Pal { side: c(0x4A154B), side_active: c(0xEDE8ED), side_active_text: c(0x39063A), bg: c(0xFFFFFF), surface: c(0xFFFFFF), raised: c(0xF8F8F8),
+        Pal { chrome: c(0x3F0E40), side: c(0x4A154B), side_active: c(0xEDE8ED), side_active_text: c(0x39063A), bg: c(0xFFFFFF), surface: c(0xFFFFFF), raised: c(0xF8F8F8),
               text: c(0x1D1C1D), muted: c(0x616061), border: c(0xDDDDDD), field: c(0x8D8D8D), primary: c(0x007A5A), brand: c(0x611F69),
               link: c(0x1264A3), highlight: c(0x1164A3), error_text: c(0xE01E5A), badge: c(0xCD2553) }
     }
@@ -27,9 +28,16 @@ pub fn pal(dark: bool) -> Pal {
 /// Paints egui's light and dark looks in those colours.
 pub fn apply(ctx: &egui::Context) {
     ctx.all_styles_mut(|style| {
+        use egui::{FontFamily::Proportional, FontId, TextStyle::*};
+        for (s, size) in [(Body, 15.0), (Button, 15.0), (Small, 12.5), (Heading, 22.0)] { style.text_styles.insert(s, FontId::new(size, Proportional)); }
+        style.text_styles.insert(Monospace, FontId::new(14.0, egui::FontFamily::Monospace));
+        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        style.spacing.button_padding = egui::vec2(12.0, 6.0);
         let v = &mut style.visuals;
         let p = pal(v.dark_mode);
         v.panel_fill = p.bg;
+        for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] { w.corner_radius = 6.0.into() }
+        v.window_corner_radius = 10.0.into();
         v.window_fill = p.surface;
         v.extreme_bg_color = p.surface; // text fields
         v.faint_bg_color = p.raised;
@@ -56,7 +64,7 @@ pub fn primary(ctx: &egui::Context, text: impl Into<String>) -> egui::Button<'st
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs { pub theme: String, pub notify: bool }
 
-impl Default for Prefs { fn default() -> Self { Prefs { theme: "system".into(), notify: true } } }
+impl Default for Prefs { fn default() -> Self { Prefs { theme: "light".into(), notify: true } } }
 
 impl Prefs {
     pub fn parse(text: &str) -> Prefs {

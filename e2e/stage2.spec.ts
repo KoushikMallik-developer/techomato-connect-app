@@ -25,13 +25,15 @@ test("thread reply, reaction and mention arrive live; search finds the reply", a
 
   // ben reacts; ana sees the chip
   await benMsg.hover();
-  await benMsg.getByRole("button", { name: /^React to/ }).click();
+  await benMsg.getByRole("button", { name: /^More actions/ }).click();
+  await ben.page.getByRole("menuitem", { name: /^React to/ }).click();
   await ben.page.getByRole("button", { name: "React with 🎉" }).first().click();
   await expect(log(ana.page).getByRole("button", { name: /🎉 1/ })).toBeVisible();
 
-  // ben replies in the thread, mentioning ana (the toolbar shows on hover, as in Slack)
+  // ben replies in the thread, mentioning ana (the ⋯ button shows on hover and opens the actions)
   await benMsg.hover();
-  await benMsg.getByRole("button", { name: /^Reply in thread/ }).click();
+  await benMsg.getByRole("button", { name: /^More actions/ }).click();
+  await ben.page.getByRole("menuitem", { name: /^Reply in thread/ }).click();
   const thread = ben.page.getByRole("complementary", { name: "Thread" });
   const replyBox = thread.getByRole("textbox", { name: "Message reply" });
   await replyBox.fill(`sure @an`);

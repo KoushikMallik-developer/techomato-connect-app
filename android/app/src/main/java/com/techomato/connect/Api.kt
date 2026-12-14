@@ -46,12 +46,8 @@ const val PAGE = 100
 
 class ApiError(message: String, val code: Int) : Exception(message)
 
-/** The password and token must not cross the network in the clear; plain http is for a local test server only. */
-fun secure(base: String): Boolean {
-    if ('@' in base) return false // "http://localhost:1@evil.com" is really evil.com
-    val rest = base.removePrefix("http://")
-    return if (rest == base) base.startsWith("https://") else rest.split('/', ':').first().let { it == "localhost" || it == "127.0.0.1" }
-}
+/** The one server the app talks to; it is not a setting, so the password and token only ever go to it over https. */
+const val SERVER = "https://connect-api.techomato.com"
 
 private fun JSONObject.long(key: String): Long? = if (isNull(key)) null else getLong(key)
 

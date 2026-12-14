@@ -77,6 +77,20 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.ExperimentalComposeUiApi
 import java.time.LocalDate
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.border
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -121,22 +135,27 @@ class MainActivity : ComponentActivity() {
         setContent {
             val dark = when (model.theme) { "light" -> false; "dark" -> true; else -> isSystemInDarkTheme() }
             val pal = if (dark) DarkPal else LightPal
-            CompositionLocalProvider(LocalPal provides pal) { MaterialTheme(colorScheme = scheme(pal, dark)) {
+            CompositionLocalProvider(LocalPal provides pal) { MaterialTheme(colorScheme = scheme(pal, dark), typography = SlackType) {
                 val startHuddle = rememberStartHuddle(model)
                 val wide = LocalConfiguration.current.screenWidthDp >= 600 // tablet or landscape: list and chat side by side
                 val listOnly = model.me != null && !wide && model.open == null && model.thread == null // the purple channel list fills the screen
+                val signedOut = model.me == null && !model.restoring // the purple brand header sits under the status bar
                 SideEffect { // light status-bar icons over the purple list, dark ones over white
-                    WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !dark && !listOnly
+                    WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !dark && !listOnly && !signedOut
                 }
-                Column(Modifier.fillMaxSize().background(if (listOnly) pal.side else MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding()) {
-                    if (model.me != null) { HuddleStrip(model); RingDialog(model, startHuddle) }
+                Column(Modifier.fillMaxSize().background(if (listOnly) pal.chrome else if (signedOut) pal.chrome else MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding()) {
+                    if (model.me != null) { if (!model.stageOpen) HuddleStrip(model); RingDialog(model, startHuddle) }
                     when {
+                        model.me != null && model.stageOpen && model.call != null -> HuddleStage(model)
                         model.restoring -> Restoring()
                         model.me == null -> SignIn(model)
                         wide -> Row(Modifier.fillMaxSize()) {
                             Column(Modifier.width(320.dp).fillMaxHeight()) { Conversations(model) }
                             Column(Modifier.weight(1f).fillMaxHeight()) {
-                                if (model.open == null) Text("Pick a conversation on the left.", Modifier.padding(16.dp)) else Chat(model, wide = true)
+                                if (model.open == null) Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Logo(64.dp)
+                                    Text("Pick a conversation", Modifier.padding(top = 12.dp), color = pal.muted, fontWeight = FontWeight.Bold)
+                                } else Chat(model, wide = true)
                             }
                             if (model.thread != null) Column(Modifier.width(360.dp).fillMaxHeight()) { Thread(model) }
                         }
@@ -168,26 +187,61 @@ private fun SignIn(model: ConnectModel) {
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var show by rememberSaveable { mutableStateOf(false) }
+    var hint by rememberSaveable { mutableStateOf(false) }
+    var tried by rememberSaveable { mutableStateOf(false) } // a failed session restore at start-up is not shown on the form
     val ready = !model.busy && email.isNotBlank() && password.isNotEmpty()
     val submit = { if (ready) model.signIn(email, password) }
-    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
-        Text("Techomato Connect", style = MaterialTheme.typography.headlineMedium, color = LocalPal.current.brand)
-        OutlinedTextField(model.server, { model.server = it }, Modifier.fillMaxWidth().padding(top = 24.dp),
-            label = { Text("Server") }, singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next))
-        OutlinedTextField(email, { email = it }, Modifier.fillMaxWidth().padding(top = 8.dp).semantics { contentType = ContentType.EmailAddress },
-            label = { Text("Email") }, singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next))
-        OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth().padding(top = 8.dp).semantics { contentType = ContentType.Password },
-            label = { Text("Password") }, singleLine = true,
-            visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = { TextButton({ show = !show }) { Text(if (show) "Hide" else "Show") } },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { submit() }))
-        if (model.error.isNotEmpty()) Text(model.error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp))
-        Button({ submit() }, Modifier.fillMaxWidth().padding(top = 16.dp), enabled = ready) {
-            Text(if (model.busy) "Signing in…" else "Sign in")
+    val pal = LocalPal.current
+    val field = OutlinedTextFieldDefaults.colors(focusedBorderColor = pal.link, unfocusedBorderColor = pal.field, focusedTextColor = pal.text, unfocusedTextColor = pal.text)
+    Column(Modifier.fillMaxSize().background(pal.bg).verticalScroll(rememberScrollState())) {
+        Column(Modifier.fillMaxWidth().background(pal.chrome).padding(24.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Logo(36.dp)
+                Text("  techomato", color = Color.White, fontWeight = FontWeight.Black, fontSize = 22.sp)
+                Text(" connect", color = Color.White, fontSize = 22.sp)
+            }
+            Text("Where Techomato talks.", Modifier.padding(top = 24.dp), color = Color.White, fontWeight = FontWeight.Black, fontSize = 32.sp, lineHeight = 38.sp)
+            Text("Techomato's own chat, on servers Techomato runs.", Modifier.padding(top = 8.dp), color = Color.White.copy(alpha = 0.8f), fontSize = 16.sp)
         }
+        Column(Modifier.padding(24.dp)) {
+            Text("Sign in to Techomato", color = pal.text, fontWeight = FontWeight.Black, fontSize = 26.sp)
+            Text("Use your Techomato email address and mail password.", Modifier.padding(top = 4.dp, bottom = 16.dp), color = pal.muted, fontSize = 15.sp)
+            Text("Email", color = pal.text, fontWeight = FontWeight.Bold)
+            OutlinedTextField(email, { email = it; model.error = "" }, Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp).semantics { contentType = ContentType.EmailAddress },
+                placeholder = { Text("name@techomato.com") }, singleLine = true, shape = RoundedCornerShape(6.dp), colors = field,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next))
+            Text("Password", color = pal.text, fontWeight = FontWeight.Bold)
+            OutlinedTextField(password, { password = it; model.error = "" }, Modifier.fillMaxWidth().padding(top = 4.dp).semantics { contentType = ContentType.Password },
+                singleLine = true, shape = RoundedCornerShape(6.dp), colors = field,
+                visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = { TextButton({ show = !show }, Modifier.semantics { contentDescription = if (show) "Hide password" else "Show password" }) { Text(if (show) "Hide" else "Show", color = pal.link) } },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submit() }))
+            Text(buildAnnotatedString {
+                withLink(LinkAnnotation.Url("https://email.techomato.com/forgot-password", TextLinkStyles(SpanStyle(color = pal.link)))) { append("Forgot password?") }
+            }, Modifier.padding(top = 10.dp, bottom = 4.dp))
+            if (tried && model.error.isNotEmpty()) Text(model.error, color = pal.errorText, modifier = Modifier.padding(top = 8.dp, bottom = 8.dp))
+            if (hint && !ready && !model.busy) Text("Enter your email and password.", color = pal.errorText, modifier = Modifier.padding(vertical = 8.dp))
+            Button({ tried = true; if (ready) submit() else hint = true }, Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(top = 0.dp), enabled = !model.busy, shape = RoundedCornerShape(6.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = pal.brand, contentColor = Color.White)) {
+                Text(if (model.busy) "Signing in…" else "Sign in", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            }
+            Text("Trouble signing in? Ask your Techomato admin.", Modifier.padding(top = 12.dp), color = pal.muted, fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun SideRow(text: String, selected: Boolean = false, strong: Boolean = false, quiet: Boolean = false, count: Int = 0, onClick: () -> Unit, lead: @Composable (Color) -> Unit) {
+    val pal = LocalPal.current
+    val tint = if (selected) pal.sideActiveText else if (quiet) Color.White.copy(alpha = 0.55f) else Color.White
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).background(if (selected) pal.sideActive else Color.Transparent, RoundedCornerShape(6.dp))
+        .tap(selected = selected, onClick = onClick).padding(horizontal = 10.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+        lead(tint)
+        Spacer(Modifier.width(10.dp))
+        Text(text, Modifier.weight(1f), color = tint, fontWeight = if (strong) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (count > 0) Text("$count", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.semantics { contentDescription = "$count unread" }.background(if (quiet) Color.Gray else pal.badge, RoundedCornerShape(10.dp)).padding(horizontal = 7.dp, vertical = 1.dp))
     }
 }
 
@@ -200,13 +254,16 @@ private fun Conversations(model: ConnectModel) {
         "channel" -> NewChannelDialog(model) { dialog = "" }
         "browse" -> BrowseDialog(model) { dialog = "" }
         "search" -> SearchDialog(model) { dialog = "" }
-        "lists" -> ListsDialog(model) { dialog = "" }
+        "lists0", "lists2", "lists3", "lists4" -> ListsDialog(model, dialog.last().digitToInt()) { dialog = "" }
         "profile" -> ProfileDialog(model) { dialog = "" }
         "prefs" -> PreferencesDialog(model) { dialog = "" }
         "groups" -> GroupsDialog(model) { dialog = "" }
         "sections" -> SectionsDialog(model) { dialog = "" }
     }
     var more by remember { mutableStateOf(false) }
+    var onlyUnread by remember { mutableStateOf(false) }
+    var onlyDms by remember { mutableStateOf(false) }
+    var closed by rememberSaveable { mutableStateOf(setOf<String>()) }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
         title = { Text("Sign out?") },
@@ -215,56 +272,86 @@ private fun Conversations(model: ConnectModel) {
         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } },
     )
     val pal = LocalPal.current
-    val onSide = Color.White
-    val dim = Color.White.copy(alpha = 0.7f)
-    val white = ButtonDefaults.textButtonColors(contentColor = onSide)
+    val dim = pal.dim
+    val warn = pal.warn
     Column(Modifier.fillMaxSize().background(pal.side)) {
-        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Connect", style = MaterialTheme.typography.titleLarge, color = onSide, fontWeight = FontWeight.Black)
-                Text(model.me?.displayName.orEmpty(), style = MaterialTheme.typography.bodySmall, color = dim)
+        Column(Modifier.fillMaxWidth().background(pal.chrome).padding(start = 12.dp, end = 12.dp, bottom = 10.dp)) {
+            Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Logo(26.dp)
+                Text("  techomato", color = Color.White, fontWeight = FontWeight.Black, fontSize = 18.sp)
+                Text(" connect", color = Color.White, fontSize = 18.sp)
             }
-            TextButton({ confirm = true }, colors = white) { Text("Sign out") }
-        }
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
-            TextButton({ dialog = "dm" }, colors = white) { Text("New message") }
-            TextButton({ dialog = "channel" }, colors = white) { Text("New channel") }
-            TextButton({ dialog = "browse" }, colors = white) { Text("Browse") }
-            TextButton({ dialog = "search" }, colors = white) { Text("Search") }
-            Box {
-                TextButton({ more = true }, colors = white) { Text("More") }
-                DropdownMenu(more, { more = false }) {
-                    for ((label, d) in listOf("Saved items and activity" to "lists", "Your profile" to "profile", "Preferences" to "prefs", "User groups" to "groups", "Sidebar sections" to "sections"))
-                        DropdownMenuItem({ Text(label) }, { more = false; dialog = d })
-                }
+            Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).background(Color.White.copy(alpha = 0.18f), RoundedCornerShape(6.dp)).tap("Search Techomato") { dialog = "search" }.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Ic(R.drawable.ic_search, dim, 16.dp)
+                Text("  Search Techomato", color = dim, fontSize = 14.sp)
             }
         }
-        val warn = Color(0xFFFFC1D3) // the error red is too dark to read on purple
-        if (!model.online) Text("Reconnecting… new messages may be late", Modifier.padding(horizontal = 16.dp), color = warn, style = MaterialTheme.typography.labelMedium)
+        if (!model.online) Text("Reconnecting… new messages may be late", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = warn, style = MaterialTheme.typography.labelMedium)
         if (model.error.isNotEmpty()) Text(model.error, Modifier.padding(horizontal = 16.dp), color = warn)
-        if (model.conversations.isEmpty()) Text("No conversations yet.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium, color = dim)
-        LazyColumn(Modifier.fillMaxSize()) {
-            for ((heading, rows) in sidebarBlocks(model.conversations, model.sections)) {
-                if (rows.isEmpty()) continue
-                item(key = "h-$heading") {
-                    Text(heading, Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = dim)
+        val shown = model.conversations.filter { (!onlyUnread || it.unread > 0) && (!onlyDms || it.kind != "channel") }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            item(key = "new") {
+                Row(Modifier.fillMaxWidth().padding(8.dp).background(Color.White.copy(alpha = 0.16f), RoundedCornerShape(6.dp)).tap("New message") { dialog = "dm" }.padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    Ic(R.drawable.ic_compose, Color.White, 18.dp)
+                    Text("  New message", color = Color.White, fontWeight = FontWeight.Bold)
                 }
-                items(rows, key = { it.id }) { c ->
-                    val selected = model.open == c.id
-                    Row(Modifier.fillMaxWidth().background(if (selected) pal.sideActive else Color.Transparent).clickable { model.open(c.id) }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        // a muted conversation stays quiet: not bold, dim count
-                        Text((if (c.starred) "★ " else "") + title(c, model), Modifier.weight(1f), fontWeight = if (c.unread > 0 && !c.muted) FontWeight.Bold else FontWeight.Normal,
-                            color = if (selected) pal.sideActiveText else if (c.muted) Color.White.copy(alpha = 0.55f) else onSide)
-                        if (c.unread > 0) Text(" ${c.unread} ", color = Color.White, style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.semantics { contentDescription = "${c.unread} unread" }.background(if (c.muted) Color.Gray else pal.badge, RoundedCornerShape(10.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
+            }
+            item(key = "unreads") { SideRow("All unreads", selected = onlyUnread, strong = true, onClick = { onlyUnread = !onlyUnread }) { Ic(R.drawable.ic_inbox, it, 18.dp) } }
+            item(key = "threads") { SideRow("Threads", onClick = { dialog = "lists3" }) { Ic(R.drawable.ic_threads, it, 18.dp) } }
+            item(key = "drafts") { SideRow("Drafts & sent", onClick = { dialog = "lists2" }) { Ic(R.drawable.ic_send, it, 18.dp) } }
+            item(key = "people") { SideRow("People groups", onClick = { dialog = "groups" }) { Ic(R.drawable.ic_people, it, 18.dp) } }
+            if (model.conversations.isEmpty()) item(key = "empty") { Text("No conversations yet.", Modifier.padding(16.dp), color = dim) }
+            for ((heading, rows) in sidebarBlocks(shown, model.sections)) {
+                val isChannels = heading == "Channels"
+                val isDms = heading == "Direct messages"
+                if (rows.isEmpty() && !isChannels && !isDms) continue
+                val open = heading !in closed
+                item(key = "h-$heading") {
+                    Row(Modifier.fillMaxWidth().tap(selected = open, onClick = { closed = if (open) closed + heading else closed - heading }).padding(start = 16.dp, top = 14.dp, bottom = 4.dp, end = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Ic(R.drawable.ic_chevron, dim, 14.dp, Modifier.rotate(if (open) 0f else -90f))
+                        Text("  $heading", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
+                }
+                if (open) items(rows, key = { it.id }) { c ->
+                    // a muted conversation stays quiet: not bold, dim count
+                    val label = if (c.kind == "channel") c.name.orEmpty() else title(c, model)
+                    SideRow(label, selected = model.open == c.id, strong = c.unread > 0 && !c.muted, quiet = c.muted, count = c.unread, onClick = { model.open(c.id) }) { tint ->
+                        if (c.kind == "channel") Ic(if (c.isPrivate) R.drawable.ic_lock else R.drawable.ic_hash, tint, 18.dp) else Avatar(label, 22.dp)
+                    }
+                }
+                if (open && isChannels) item(key = "add-channels") { SideRow("Add channels", quiet = true, onClick = { dialog = "browse" }) { Ic(R.drawable.ic_plus, it, 18.dp) } }
+                if (open && isDms) item(key = "add-dm") { SideRow("Message a coworker", quiet = true, onClick = { dialog = "dm" }) { Ic(R.drawable.ic_plus, it, 18.dp) } }
+            }
+            item(key = "section") { SideRow("Create a section", quiet = true, onClick = { dialog = "sections" }) { Ic(R.drawable.ic_plus, it, 18.dp) } }
+        }
+        Row(Modifier.fillMaxWidth().background(pal.chrome).padding(vertical = 6.dp)) {
+            @Composable fun RowScope.Tab(icon: Int, label: String, active: Boolean, onClick: () -> Unit) {
+                Column(Modifier.weight(1f).tap(role = Role.Tab, selected = active, onClick = onClick).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Ic(icon, if (active) Color.White else dim, 22.dp)
+                    Text(label, color = if (active) Color.White else dim, fontSize = 11.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                }
+            }
+            Tab(R.drawable.ic_home, "Home", !onlyDms) { onlyDms = false; onlyUnread = false }
+            Tab(R.drawable.ic_message, "DMs", onlyDms) { onlyDms = !onlyDms }
+            Tab(R.drawable.ic_bell, "Activity", false) { dialog = "lists4" }
+            Tab(R.drawable.ic_bookmark, "Later", false) { dialog = "lists0" }
+            Box(Modifier.weight(1f)) {
+                Column(Modifier.fillMaxWidth().tap("More") { more = true }.padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Ic(R.drawable.ic_dots, dim, 22.dp)
+                    Text("More", color = dim, fontSize = 11.sp)
+                }
+                DropdownMenu(more, { more = false }) {
+                    for ((label, d) in listOf("Saved items and activity" to "lists0", "Your profile" to "profile", "Preferences" to "prefs", "User groups" to "groups", "Sidebar sections" to "sections", "Browse channels" to "browse", "New channel" to "channel"))
+                        DropdownMenuItem({ Text(label) }, { more = false; dialog = d })
+                    DropdownMenuItem({ Text("Sign out (${model.me?.displayName.orEmpty()})") }, { more = false; confirm = true })
                 }
             }
         }
     }
 }
-
-private val tiles = listOf(0xFF367C9A, 0xFF2E8B57, 0xFFB05D1C, 0xFF8A4FA8, 0xFFC0394F, 0xFF4B5BA8).map { Color(it) }
 
 /** The capital letter and one of six colour slots for a name's avatar; the same name always gives the same pair. */
 internal fun avatarOf(name: String): Pair<Char, Int> =
@@ -277,15 +364,7 @@ internal fun sizeLabel(bytes: Long): String = when {
     else -> "%.1f MB".format(java.util.Locale.ROOT, bytes / (1024.0 * 1024.0))
 }
 
-@Composable
-private fun Avatar(name: String) {
-    val (initial, slot) = avatarOf(name)
-    androidx.compose.foundation.layout.Box(Modifier.size(20.dp).background(tiles[slot], RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
-        Text(initial.toString(), color = Color.White, style = MaterialTheme.typography.labelSmall)
-    }
-}
-
-private val clock = DateTimeFormatter.ofPattern("HH:mm")
+private val clock = DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT) // 9:54 PM or 21:54, as the phone's language does it
 
 internal fun dayLabel(day: LocalDate, today: LocalDate): String = when (day) {
     today -> "Today"
@@ -325,12 +404,15 @@ private fun MessageRow(model: ConnectModel, m: Message, header: Boolean, inThrea
         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } },
     )
     Box {
-        Column(Modifier.fillMaxWidth().combinedClickable(onClick = {}, onLongClick = { menu = true })) {
-            if (header) Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                val who = model.people[m.userId] ?: "Someone"
-                Avatar(who)
-                Text("  $who", fontWeight = FontWeight.Bold)
-                at(m)?.let { Text("  " + clock.format(it), style = MaterialTheme.typography.bodySmall) }
+        Row(Modifier.fillMaxWidth().padding(top = if (header) 4.dp else 0.dp).combinedClickable(onClick = {}, onLongClick = { menu = true })) {
+          if (header) Avatar(model.people[m.userId] ?: "Someone") else Spacer(Modifier.size(36.dp))
+          Spacer(Modifier.width(10.dp))
+          Column(Modifier.weight(1f)) {
+            if (header) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(model.people[m.userId] ?: "Someone", fontWeight = FontWeight.Black, fontSize = 15.sp)
+                at(m)?.let { Text("  " + clock.format(it), fontSize = 12.sp, color = muted) }
+                Spacer(Modifier.weight(1f))
+                Box(Modifier.size(width = 48.dp, height = 32.dp).tap("Message actions") { menu = true }, contentAlignment = Alignment.Center) { Ic(R.drawable.ic_dots, muted, 18.dp) }
             }
             if (m.body.isNotEmpty()) MessageText(m.body, model.people, LocalPal.current)
             for (f in m.files) {
@@ -346,14 +428,18 @@ private fun MessageRow(model: ConnectModel, m: Message, header: Boolean, inThrea
             if (m.reactions.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (r in m.reactions) {
                     val on = model.me?.id in r.userIds
-                    Text("${r.emoji} ${r.count}", Modifier.heightIn(min = 32.dp)
-                        .background(if (on) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp))
-                        .clickable { model.react(m, r.emoji) }.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelLarge)
+                    Box(Modifier.minimumInteractiveComponentSize().tap("${r.emoji} ${r.count}", selected = on) { model.react(m, r.emoji) }) {
+                        Text("${r.emoji} ${r.count}", Modifier.heightIn(min = 32.dp)
+                            .background(if (on) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp))
+                            .border(1.dp, if (on) LocalPal.current.link else Color.Transparent, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
             if (!inThread && m.replyCount > 0) TextButton({ model.openThread(m) }) {
-                Text("${m.replyCount} ${if (m.replyCount == 1) "reply" else "replies"}")
+                Text("${m.replyCount} ${if (m.replyCount == 1) "reply" else "replies"}", color = LocalPal.current.link)
             }
+          }
         }
         DropdownMenu(menu, { menu = false }) {
             Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -379,7 +465,9 @@ private fun ColumnScope.Chat(model: ConnectModel, wide: Boolean) {
     val id = model.open!!
     val list = model.messages[id].orEmpty().filter { !it.deleted }
     val state = rememberLazyListState()
-    var draft by rememberSaveable(id) { mutableStateOf("") }
+    var tf by rememberSaveable(id, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
+    val draft = tf.text
+    val setDraft = { v: String -> tf = TextFieldValue(v, TextRange(v.length)) }
     // follow new messages only when already at the bottom or when it is my own
     LaunchedEffect(list.size) {
         val last = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index
@@ -388,15 +476,26 @@ private fun ColumnScope.Chat(model: ConnectModel, wide: Boolean) {
     val conv = model.conversations.firstOrNull { it.id == id }
     var details by remember(id) { mutableStateOf(false) }
     if (details && conv != null) DetailsDialog(model, conv) { details = false }
-    Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (!wide) TextButton({ model.open(null) }) { Text("‹ Back") }
-        Text(conv?.let { title(it, model) }.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+    val pal = LocalPal.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (!wide) Box(Modifier.size(48.dp).tap("Back") { model.open(null) }, contentAlignment = Alignment.Center) { Ic(R.drawable.ic_back, pal.text, 22.dp) }
+        else Spacer(Modifier.width(12.dp))
+        Row(Modifier.weight(1f).tap("Channel details") { details = true }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (conv?.kind == "channel") Ic(if (conv.isPrivate) R.drawable.ic_lock else R.drawable.ic_hash, pal.text, 18.dp)
+            Text(" " + conv?.let { if (it.kind == "channel") it.name.orEmpty() else title(it, model) }.orEmpty(), color = pal.text, fontWeight = FontWeight.Black, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Ic(R.drawable.ic_chevron, pal.muted, 16.dp)
+        }
         val active = model.huddles[id].orEmpty().size
         val startHuddle = rememberStartHuddle(model)
-        if (model.call == null) TextButton({ startHuddle(id) }) { Text(if (active > 0) "Join huddle ($active)" else "Start huddle") }
-        TextButton({ details = true }) { Text("Details") }
+        if (model.call == null) Row(Modifier.heightIn(min = 48.dp).tap(if (active > 0) "Join huddle ($active)" else "Start huddle") { startHuddle(id) }.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Ic(R.drawable.ic_headphones, if (active > 0) pal.primary else pal.text, 22.dp)
+            if (active > 0) Text(" $active", color = pal.primary, fontWeight = FontWeight.Bold)
+        }
+        Box(Modifier.size(48.dp).tap("Details") { details = true }, contentAlignment = Alignment.Center) { Ic(R.drawable.ic_info, pal.text, 22.dp) }
     }
-    if (conv != null && conv.topic.isNotEmpty()) Text(conv.topic, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
+    if (conv != null && conv.topic.isNotEmpty()) Text(conv.topic, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), style = MaterialTheme.typography.bodySmall, color = pal.muted)
+    HorizontalDivider(color = pal.border)
     val today = LocalDate.now(ZoneId.systemDefault())
     if (!model.online) Text("Reconnecting… new messages may be late", Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
     if (model.messages[id] == null && model.error.isEmpty()) Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
@@ -411,8 +510,10 @@ private fun ColumnScope.Chat(model: ConnectModel, wide: Boolean) {
             val prevAt = prev?.let { at(it) }
             Column(Modifier.padding(vertical = 2.dp)) {
                 if (when_ != null && prevAt?.toLocalDate() != when_.toLocalDate()) {
-                    Text(dayLabel(when_.toLocalDate(), today), Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+                    Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                        Text(dayLabel(when_.toLocalDate(), today), Modifier.border(1.dp, pal.border, RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 3.dp),
+                            fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
                 }
                 val after = model.dividerAfter
                 if (after != null && m.id > after && (prev == null || prev.id <= after) && m.userId != model.me?.id) {
@@ -442,12 +543,12 @@ private fun ColumnScope.Chat(model: ConnectModel, wide: Boolean) {
         val files = model.attach[id].orEmpty()
         var showEmoji by remember { mutableStateOf(false) }
         var scheduling by remember { mutableStateOf(false) }
-        if (scheduling) WhenDialog("Send this later", { at -> model.schedule(id, draft.trim(), at); draft = "" }, { scheduling = false })
+        if (scheduling) WhenDialog("Send this later", { at -> model.schedule(id, draft.trim(), at); setDraft("") }, { scheduling = false })
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) model.attach(id, uri) }
         var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
         LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
         val typers = model.whoIsTyping(id, now)
-        if (showEmoji) EmojiPicker({ draft += it; showEmoji = false }, { showEmoji = false })
+        if (showEmoji) EmojiPicker({ tf = wrapSelection(tf, it, ""); showEmoji = false }, { showEmoji = false })
         if (typers.isNotEmpty()) Text(typingLine(typers), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
         if (model.notice.isNotEmpty()) Text(model.notice, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
         for (f in files) Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -455,22 +556,57 @@ private fun ColumnScope.Chat(model: ConnectModel, wide: Boolean) {
             TextButton({ model.unattach(id, f) }) { Text("Remove") }
         }
         if (id in model.uploading) Text("Uploading…", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
-        Column(Modifier.fillMaxWidth().padding(8.dp)) {
-            OutlinedTextField(draft, { draft = it; if (it.isNotEmpty()) model.typingNotice(id) }, Modifier.fillMaxWidth(), placeholder = { Text("Message") }, maxLines = 4)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton({ picker.launch("*/*") }) { Text("Attach") }
-                TextButton({ showEmoji = true }) { Text("Emoji") }
-                TextButton({ scheduling = true }, enabled = draft.isNotBlank() && files.isEmpty()) { Text("Send later") }
+        val can = (draft.isNotBlank() || files.isNotEmpty()) && id !in model.uploading
+        var sendMenu by remember { mutableStateOf(false) }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).border(1.dp, pal.field, RoundedCornerShape(8.dp))) {
+            FormatTools(tf) { tf = it }
+            TextField(tf, { tf = it; if (it.text.isNotEmpty()) model.typingNotice(id) }, Modifier.fillMaxWidth(),
+                placeholder = { Text("Message " + conv?.let { if (it.kind == "channel") "# " + it.name.orEmpty() else title(it, model) }.orEmpty(), color = pal.muted) }, maxLines = 5,
+                colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
+            Row(Modifier.padding(start = 4.dp, end = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Tool(R.drawable.ic_paperclip, "Attach a file") { picker.launch("*/*") }
+                Tool(R.drawable.ic_smile, "Emoji") { showEmoji = true }
+                Tool(R.drawable.ic_at, "Mention someone") { tf = wrapSelection(tf, "@", "") }
                 Spacer(Modifier.weight(1f))
-                TextButton({
+                Box {
+                    Box(Modifier.size(48.dp).tap("More ways to send") { sendMenu = true }, contentAlignment = Alignment.Center) { Ic(R.drawable.ic_chevron, pal.muted, 16.dp) }
+                    DropdownMenu(sendMenu, { sendMenu = false }) {
+                        DropdownMenuItem({ Text("Send later…") }, { sendMenu = false; scheduling = true }, enabled = draft.isNotBlank() && files.isEmpty())
+                    }
+                }
+                Box(Modifier.size(48.dp).tap("Send", enabled = can) {
                     val text = draft.trim()
-                    draft = ""
-                    model.send(text) { if (draft.isEmpty()) draft = text }
-                }, enabled = (draft.isNotBlank() || files.isNotEmpty()) && id !in model.uploading) { Text("Send") }
+                    setDraft("")
+                    model.send(text) { if (tf.text.isEmpty()) setDraft(text) }
+                }, contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(width = 40.dp, height = 32.dp).background(if (can) pal.primary else pal.raised, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
+                        Ic(R.drawable.ic_send, if (can) Color.White else pal.muted, 18.dp)
+                    }
+                }
             }
         }
     }
 }
+
+@Composable
+private fun Tool(icon: Int, desc: String, act: () -> Unit) =
+    Box(Modifier.size(48.dp).tap(desc, onClick = act), contentAlignment = Alignment.Center) { Ic(icon, LocalPal.current.muted, 20.dp) }
+
+/** The markdown toolbar above a message box: bold, italic, link, lists, code. */
+@Composable
+private fun FormatTools(tf: TextFieldValue, set: (TextFieldValue) -> Unit) =
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Tool(R.drawable.ic_bold, "Bold") { set(wrapSelection(tf, "**", "**")) }
+        Tool(R.drawable.ic_italic, "Italic") { set(wrapSelection(tf, "*", "*")) }
+        Tool(R.drawable.ic_strike, "Strikethrough") { set(wrapSelection(tf, "~~", "~~")) }
+        Tool(R.drawable.ic_link, "Link") { set(wrapSelection(tf, "[", "](https://)")) }
+        Tool(R.drawable.ic_list, "Bulleted list") { set(linePrefix(tf, "- ")) }
+        Tool(R.drawable.ic_olist, "Numbered list") { set(linePrefix(tf, "1. ")) }
+        Tool(R.drawable.ic_quote, "Quote") { set(linePrefix(tf, "> ")) }
+        Tool(R.drawable.ic_code, "Code") { set(wrapSelection(tf, "`", "`")) }
+        Tool(R.drawable.ic_codeblock, "Code block") { set(wrapSelection(tf, "```\n", "\n```")) }
+    }
 
 internal class EmojiRow(val group: Int, val ch: String, val name: String, val tags: String)
 
@@ -519,11 +655,12 @@ private fun EmojiPicker(onPick: (String) -> Unit, onDismiss: () -> Unit) {
 private fun ColumnScope.Thread(model: ConnectModel) {
     BackHandler { model.closeThread() }
     val parent = model.thread ?: return
-    var draft by rememberSaveable(parent.id) { mutableStateOf("") }
+    var tf by rememberSaveable(parent.id, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
+    val draft = tf.text
     val replies = model.replies.filter { !it.deleted }
     Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextButton({ model.closeThread() }) { Text("‹ Back") }
-        Text("Thread", style = MaterialTheme.typography.titleMedium)
+        Box(Modifier.size(48.dp).tap("Back") { model.closeThread() }, contentAlignment = Alignment.Center) { Ic(R.drawable.ic_back, LocalPal.current.text, 22.dp) }
+        Text("Thread", fontWeight = FontWeight.Black, fontSize = 18.sp)
     }
     LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp)) {
         item(key = "parent") {
@@ -533,12 +670,23 @@ private fun ColumnScope.Thread(model: ConnectModel) {
         items(replies, key = { it.id }) { r -> Column(Modifier.padding(vertical = 2.dp)) { MessageRow(model, r, header = true, inThread = true) } }
     }
     if (model.error.isNotEmpty()) Text(model.error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
-    Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(draft, { draft = it }, Modifier.weight(1f), placeholder = { Text("Reply") }, maxLines = 4)
-        TextButton({
-            val text = draft.trim()
-            draft = ""
-            model.sendReply(text) { if (draft.isEmpty()) draft = text }
-        }, enabled = draft.isNotBlank()) { Text("Reply") }
+    val pal = LocalPal.current
+    val can = draft.isNotBlank()
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).border(1.dp, pal.field, RoundedCornerShape(8.dp))) {
+        FormatTools(tf) { tf = it }
+        Row(verticalAlignment = Alignment.Bottom) {
+            TextField(tf, { tf = it }, Modifier.weight(1f), placeholder = { Text("Reply…", color = pal.muted) }, maxLines = 5,
+                colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
+            Box(Modifier.size(48.dp).tap("Send reply", enabled = can) {
+                val text = draft.trim()
+                tf = TextFieldValue("")
+                model.sendReply(text) { if (tf.text.isEmpty()) tf = TextFieldValue(text, TextRange(text.length)) }
+            }, contentAlignment = Alignment.Center) {
+                Box(Modifier.size(width = 40.dp, height = 32.dp).background(if (can) pal.primary else pal.raised, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
+                    Ic(R.drawable.ic_send, if (can) Color.White else pal.muted, 18.dp)
+                }
+            }
+        }
     }
 }

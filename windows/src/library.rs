@@ -27,7 +27,7 @@ fn place(s: &Session, id: i64) -> Option<String> {
     s.conversations.iter().find(|c| c.id == id).map(|c| panels::conv_name(c, s.me.id, &s.people))
 }
 
-fn when(t: &str) -> String { text::local(t).map(|t| t.format("%-d %b, %-I:%M %p").to_string()).unwrap_or_default() }
+fn when(t: &str) -> String { text::local(t).map(|t| t.format(&format!("%-d %b, {}", text::hm())).to_string()).unwrap_or_default() }
 
 /// One message line with who, where and when, and a button to go there. Returns true when pressed.
 fn message_line(ui: &mut egui::Ui, s: &Session, m: &Message, note: &str, button: &str) -> bool {
@@ -170,7 +170,7 @@ pub fn sections(ui: &mut egui::Ui, ctx: &egui::Context, sections: &[Section], ne
 pub fn pick_time(ui: &mut egui::Ui) -> Option<String> {
     let mut chosen = None;
     for (label, t) in text::presets(chrono::Local::now()) {
-        if ui.button(format!("{label}  ({})", t.format("%a %-d %b, %-I:%M %p"))).clicked() {
+        if ui.button(format!("{label}  ({})", t.format(&format!("%a %-d %b, {}", text::hm())))).clicked() {
             chosen = Some(t.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
         }
     }

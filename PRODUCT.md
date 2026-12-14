@@ -25,7 +25,7 @@ Sign-in checks the person's Techomato email and password against the company mai
 Real, shipped features: channels (public and private), direct messages, threads, mentions, reactions, pins, file sharing, search with tabs, saved items (Later), reminders, drafts and scheduled sending, huddles with video and screen sharing, bookmarks, sidebar sections, status and notification preferences, forwarding. Not built and not to be claimed: Canvases, Lists, Workflows, Clips, sign-in by Google or emailed code, any Slack integrations or apps directory.
 
 ## Brand Commitments
-Name: "Techomato Connect". Logo mark: a tomato-red (#c8381f) tomato with a green leaf crown (#2f5d3a) shaped as a chat bubble with three white typing dots, on a white rounded tile, in `public/favicon.svg`. No letters in the mark. The brand colour is tomato red; the app's Techomato theme uses #c8452d. Must be an original page, not a copy of Slack's marketing pages, text or artwork.
+Name: "Techomato Connect". Logo mark: a flat tomato-red (#c8381f) speech bubble with three typing dots cut out, built from simple shapes in the same style as the Techomato Cloud logo, on a white rounded tile, in `public/favicon.svg`. The Android launcher icon is the same bubble in white on a tomato-red tile. No letters in the mark. The brand colour is tomato red; the app's Techomato theme uses #c8452d. Must be an original page, not a copy of Slack's marketing pages, text or artwork.
 
 ## Evidence on Hand
 Real screenshots can be captured from the running app. No customer logos, testimonials, user counts, benchmarks or prices exist, and none may be invented. No team photos supplied yet.

@@ -13,6 +13,7 @@ pub enum Dialog {
     Search { query: String, results: Option<Vec<Message>>, waiting: bool },
     Bookmark { title: String, url: String },
     Archive(i64),
+    Confirm { text: String, then: Option<Go> }, // asks before a Go that cannot be undone
     Lists { tab: usize },
     Profile { name: String, title: String, status: String, emoji: String },
     Preferences,
@@ -60,6 +61,8 @@ pub enum Go {
     SetSection(i64, Option<i64>),
     StartHuddle(i64),
     LeaveHuddle,
+    SignOut,
+    Sure(Box<Go>), // a Go the person has confirmed
     MuteHuddle(bool),
     AcceptRing(i64),
     DeclineRing(i64),
@@ -101,15 +104,29 @@ pub fn snippet(s: &str, n: usize) -> String {
     if one.chars().count() <= n { one } else { one.chars().take(n).collect::<String>() + "…" }
 }
 
+/// A modal: the app behind is dimmed and cannot be clicked. Only Esc (in `dialogs`) or a button closes it,
+/// so a stray click outside does not lose what was typed.
 fn window(ctx: &egui::Context, title: &str, add: impl FnOnce(&mut egui::Ui)) -> bool {
-    let mut open = true;
-    egui::Window::new(title).open(&mut open).collapsible(false).resizable(false).default_width(380.0)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, add);
-    open
+    let (id, open) = (egui::Id::new(("dialog", title)), egui::Id::new("open_dialog"));
+    let fresh = ctx.data(|d| d.get_temp::<egui::Id>(open)) != Some(id);
+    ctx.data_mut(|d| { d.insert_temp(open, id); d.insert_temp(egui::Id::new("fresh_dialog"), fresh); });
+    egui::Modal::new(id).show(ctx, |ui| {
+        ui.set_width(380.0);
+        ui.label(crate::slack::black(title, 20.0));
+        ui.add_space(8.0);
+        add(ui);
+    });
+    true
+}
+
+/// Puts the cursor in a dialog's first field on the frame it opens, and not again after a click elsewhere.
+fn first_focus(ui: &egui::Ui, field: &egui::Response) {
+    if ui.data(|d| d.get_temp::<bool>(egui::Id::new("fresh_dialog"))).unwrap_or(false) { field.request_focus(); }
 }
 
 fn picker(ui: &mut egui::Ui, people: &HashMap<i64, String>, me: i64, skip: &[i64], picked: &mut HashSet<i64>, filter: &mut String) {
-    ui.add(egui::TextEdit::singleline(filter).hint_text("Search people").desired_width(f32::INFINITY));
+    let r = ui.add(egui::TextEdit::singleline(filter).hint_text("Search people").desired_width(f32::INFINITY));
+    first_focus(ui, &r);
     let f = filter.to_lowercase();
     let mut list: Vec<(&i64, &String)> = people.iter().filter(|(id, n)| **id != me && !skip.contains(id) && n.to_lowercase().contains(&f)).collect();
     list.sort_by_key(|(_, n)| n.to_lowercase());
@@ -148,7 +165,8 @@ pub fn dialogs(ctx: &egui::Context, s: &mut Session) -> Vec<Go> {
         }),
         Dialog::NewChannel { name, topic, private } => window(ctx, "New channel", |ui| {
             ui.label("Name");
-            ui.add(egui::TextEdit::singleline(name).hint_text("e.g. design-team").desired_width(f32::INFINITY));
+            let r = ui.add(egui::TextEdit::singleline(name).hint_text("e.g. design-team").desired_width(f32::INFINITY));
+            first_focus(ui, &r);
             let clean = channel_name(name);
             if clean != *name && !name.is_empty() { ui.weak(format!("It will be called #{clean}")); }
             ui.label("Topic (optional)");
@@ -160,7 +178,8 @@ pub fn dialogs(ctx: &egui::Context, s: &mut Session) -> Vec<Go> {
             }
         }),
         Dialog::Browse { list, filter } => window(ctx, "Browse channels", |ui| {
-            ui.add(egui::TextEdit::singleline(filter).hint_text("Filter").desired_width(f32::INFINITY));
+            let r = ui.add(egui::TextEdit::singleline(filter).hint_text("Filter").desired_width(f32::INFINITY));
+            first_focus(ui, &r);
             let f = filter.to_lowercase();
             let Some(list) = list else { ui.weak("Loading…"); return };
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
@@ -192,6 +211,7 @@ pub fn dialogs(ctx: &egui::Context, s: &mut Session) -> Vec<Go> {
         }),
         Dialog::Search { query, results, waiting } => window(ctx, "Search messages", |ui| {
             let r = ui.add(egui::TextEdit::singleline(query).hint_text("Words, in:channel, from:name, has:file").desired_width(f32::INFINITY));
+            first_focus(ui, &r);
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui.button("Search").clicked() || enter) && !query.trim().is_empty() {
                 go.push(Go::Search(query.trim().into()));
@@ -204,7 +224,7 @@ pub fn dialogs(ctx: &egui::Context, s: &mut Session) -> Vec<Go> {
                 for m in found.iter() {
                     let place = conversations.iter().find(|c| c.id == m.conversation_id).map(|c| conv_name(c, me, people));
                     let who = people.get(&m.user_id).map_or("Someone", |n| n.as_str());
-                    let when = text::local(&m.created_at).map(|t| t.format("%-d %b %Y, %-I:%M %p").to_string()).unwrap_or_default();
+                    let when = text::local(&m.created_at).map(|t| t.format(&format!("%-d %b %Y, {}", text::hm())).to_string()).unwrap_or_default();
                     ui.weak(format!("{who} · {} · {when}", place.as_deref().unwrap_or("a channel you have not joined")));
                     ui.label(snippet(&m.body, 240));
                     if place.is_some() && ui.small_button("Open conversation").clicked() { go.push(Go::Open(m.conversation_id)); done = true }
@@ -214,7 +234,8 @@ pub fn dialogs(ctx: &egui::Context, s: &mut Session) -> Vec<Go> {
         }),
         Dialog::Bookmark { title, url } => window(ctx, "Add bookmark", |ui| {
             ui.label("Name");
-            ui.add(egui::TextEdit::singleline(title).desired_width(f32::INFINITY));
+            let r = ui.add(egui::TextEdit::singleline(title).desired_width(f32::INFINITY));
+            first_focus(ui, &r);
             ui.label("Web address");
             ui.add(egui::TextEdit::singleline(url).hint_text("https://…").desired_width(f32::INFINITY));
             if ui.add_enabled(!title.trim().is_empty() && !url.trim().is_empty(), theme::primary(ctx, "Add")).clicked() {
@@ -236,6 +257,17 @@ pub fn dialogs(ctx: &egui::Context, s: &mut Session) -> Vec<Go> {
                 done = true;
             }
         }),
+        Dialog::Confirm { text, then } => window(ctx, "Are you sure?", |ui| {
+            ui.label(text.as_str());
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(egui::RichText::new("Yes").color(egui::Color32::WHITE).strong()).fill(crate::theme::pal(ui.visuals().dark_mode).badge)).clicked() {
+                    if let Some(g) = then.take() { go.push(Go::Sure(Box::new(g))) }
+                    done = true
+                }
+                if ui.button("Cancel").clicked() { done = true }
+            });
+        }),
         Dialog::Archive(id) => window(ctx, "Archive this channel?", |ui| {
             ui.label("Nobody can post in it any more. It stays readable.");
             ui.horizontal(|ui| {
@@ -245,7 +277,7 @@ pub fn dialogs(ctx: &egui::Context, s: &mut Session) -> Vec<Go> {
         }),
     };
     if let Some(c) = scheduled { s.drafts.remove(&c); }
-    if keep && !done && !esc { s.dialog = Some(d) }
+    if keep && !done && !esc { s.dialog = Some(d) } else { ctx.data_mut(|d| { d.insert_temp(egui::Id::new("open_dialog"), egui::Id::NULL); }) }
     go
 }
 

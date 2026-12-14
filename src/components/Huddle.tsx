@@ -12,20 +12,32 @@ export type ActiveHuddle = { conversationId: number; url: string; token: string;
 const MAX_TILES = 16;
 const HEARTBEAT_MS = 15_000;
 
-function Tile({ t, big = false }: { t: TrackReferenceOrPlaceholder; big?: boolean }) {
+const keyOf = (t: TrackReferenceOrPlaceholder) => `${t.participant.identity}:${t.source}`;
+
+/** Which tile gets the big stage: the one the person picked, else a shared screen, else none (everyone in a grid). "grid" means they asked for the grid. */
+export function focusKey(keys: string[], screens: string[], pinned: string | null): string | null {
+  if (pinned === "grid") return null;
+  if (pinned && keys.includes(pinned)) return pinned;
+  return screens[0] ?? null;
+}
+
+function Tile({ t, big = false, small = false, onPick, tools }: { t: TrackReferenceOrPlaceholder; big?: boolean; small?: boolean; onPick?: () => void; tools?: ReactNode }) {
   const speaking = useIsSpeaking(t.participant);
   const name = t.participant.name || t.participant.identity;
   const screen = t.source === Track.Source.ScreenShare;
   const live = isTrackReference(t) && t.publication && !t.publication.isMuted;
   const mic = t.participant.getTrackPublication(Track.Source.Microphone);
   const muted = useIsMuted({ participant: t.participant, source: Track.Source.Microphone, publication: mic });
+  const label = screen ? `${name}'s screen` : name;
   return (
-    <figure className={`tile${big ? " big" : ""}${speaking ? " speaking" : ""}`} aria-label={screen ? `${name}'s screen` : name}>
-      {live ? <VideoTrack trackRef={t} /> : <Avatar id={Number(t.participant.identity)} name={name} size={big ? 96 : 72} />}
+    <figure className={`tile${big ? " big" : ""}${screen ? " screen" : ""}${speaking && !screen ? " speaking" : ""}`} aria-label={label}>
+      {live ? <VideoTrack trackRef={t} /> : <Avatar id={Number(t.participant.identity)} name={name} size={big ? 96 : small ? 44 : 72} />}
+      {onPick && <button type="button" className="tile-hit" aria-label={`Focus on ${label}`} title="Show this one big" onClick={onPick} />}
       <figcaption>
         {!screen && muted && <span className="tile-muted" title="Muted"><Icon name="mic" size={12} /><span className="sr-only"> muted,</span></span>}
-        {screen ? `${name} (screen)` : name}{speaking && <span className="sr-only"> speaking</span>}
+        {screen ? `${name} (screen)` : name}{speaking && !screen && <span className="sr-only"> speaking</span>}
       </figcaption>
+      {tools && <div className="tile-tools">{tools}</div>}
     </figure>
   );
 }
@@ -65,9 +77,23 @@ function Controls({ onLeave }: { onLeave: () => void }) {
 
 function Stage({ title, onLeave, onMinimize, chat }: { title: string; onLeave: () => void; onMinimize: () => void; chat?: ReactNode }) {
   const [chatOpen, setChatOpen] = useState(false);
+  const [pinned, setPinned] = useState<string | null>(null); // a tile's key, "grid", or nothing picked
+  const [full, setFull] = useState(false);
+  const main = useRef<HTMLDivElement>(null);
   const tracks = useTracks([{ source: Track.Source.Camera, withPlaceholder: true }, { source: Track.Source.ScreenShare, withPlaceholder: false }], { onlySubscribed: false });
   const screens = tracks.filter((t) => t.source === Track.Source.ScreenShare);
-  const cams = tracks.filter((t) => t.source === Track.Source.Camera).slice(0, MAX_TILES);
+  const all = [...screens, ...tracks.filter((t) => t.source === Track.Source.Camera).slice(0, MAX_TILES)];
+  const focusedKey = focusKey(all.map(keyOf), screens.map(keyOf), pinned);
+  const focused = all.find((t) => keyOf(t) === focusedKey);
+  const others = all.filter((t) => t !== focused);
+  useEffect(() => setPinned((p) => (p === "grid" ? null : p)), [screens.length]); // a new share takes the stage again
+  useEffect(() => {
+    const on = () => setFull(document.fullscreenElement === main.current);
+    document.addEventListener("fullscreenchange", on);
+    return () => document.removeEventListener("fullscreenchange", on);
+  }, []);
+  const toggleFull = () => void (full ? document.exitFullscreen() : main.current?.requestFullscreen());
+  const pick = (t: TrackReferenceOrPlaceholder) => all.length > 1 ? () => setPinned(keyOf(t)) : undefined;
   return (
     <aside className="details huddle" data-theme="dark" aria-label="Huddle">
       <header className="panel-head">
@@ -80,9 +106,20 @@ function Stage({ title, onLeave, onMinimize, chat }: { title: string; onLeave: (
         <button className="icon-btn" onClick={onMinimize} aria-label="Minimize" title="Minimize"><Icon name="chevron" size={20} /></button>
       </header>
       <div className="huddle-split">
-        <div className="huddle-main">
-          {screens.length > 0 && <div className="screens">{screens.map((t) => <Tile key={`${t.participant.identity}-s`} t={t} big />)}</div>}
-          <div className="tiles" data-count={Math.min(cams.length, 5)}>{cams.map((t) => <Tile key={t.participant.identity} t={t} />)}</div>
+        <div className="huddle-main" ref={main}>
+          {focused ? (
+            <div className="stage-focus">
+              <div className="stage-main" onDoubleClick={toggleFull}>
+                <Tile t={focused} big tools={<>
+                  {all.length > 1 && <button type="button" className="tile-tool" onClick={() => setPinned("grid")}>Show everyone</button>}
+                  <button type="button" className="tile-tool" aria-pressed={full} aria-label={full ? "Exit full screen" : "Full screen"} title={full ? "Exit full screen" : "Full screen"} onClick={toggleFull}><Icon name={full ? "close" : "expand"} size={16} /></button>
+                </>} />
+              </div>
+              {others.length > 0 && <div className="strip">{others.map((t) => <Tile key={keyOf(t)} t={t} small onPick={() => setPinned(keyOf(t))} />)}</div>}
+            </div>
+          ) : (
+            <div className="tiles" data-count={Math.min(all.length, 5)}>{all.map((t) => <Tile key={keyOf(t)} t={t} onPick={pick(t)} />)}</div>
+          )}
           <Controls onLeave={onLeave} />
           <details className="devices">
             <summary>Microphone and camera settings</summary>

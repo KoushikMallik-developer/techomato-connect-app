@@ -215,9 +215,39 @@ class ApiTest {
         assertEquals(Line.Code("let a = **1**;"), l[4])
         assertEquals(6, l.size)
     }
+}
 
-    @Test fun `only https or local servers are allowed`() {
-        assertTrue(secure("https://connect-api.techomato.com") && secure("http://localhost:3000") && secure("http://127.0.0.1"))
-        assertTrue(!secure("http://connect-api.techomato.com") && !secure("http://localhost.evil.com") && !secure("ftp://x") && !secure("http://localhost:3000@evil.com"))
+class ComposerFormatTest {
+    private fun v(t: String, a: Int, b: Int) = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(a, b))
+
+    @org.junit.Test fun wrapsTheSelectionAndKeepsItSelected() {
+        val r = wrapSelection(v("say hello now", 4, 9), "**", "**")
+        org.junit.Assert.assertEquals("say **hello** now", r.text)
+        org.junit.Assert.assertEquals(6 to 11, r.selection.min to r.selection.max)
+    }
+
+    @org.junit.Test fun prefixesTheCursorLine() {
+        val r = linePrefix(v("one\ntwo", 5, 5), "- ")
+        org.junit.Assert.assertEquals("one\n- two", r.text)
+    }
+}
+
+class KeepTokenTest {
+    @org.junit.Test fun onlyTheFixedServersTokenSurvives() {
+        org.junit.Assert.assertTrue(keepToken(null) && keepToken(SERVER) && keepToken("$SERVER/"))
+        org.junit.Assert.assertTrue(!keepToken("http://localhost:3000") && !keepToken("https://other.example"))
+    }
+}
+
+class FocusKeyTest {
+    private val keys = listOf("1:camera", "2:camera", "2:screen")
+    private val screens = listOf("2:screen")
+
+    @Test fun `a shared screen takes the stage unless someone picks otherwise`() {
+        assertEquals("2:screen", focusKey(keys, screens, null)) // a share takes the stage
+        assertEquals("1:camera", focusKey(keys, screens, "1:camera")) // a pick wins over it
+        assertNull(focusKey(keys, screens, "grid")) // "show everyone"
+        assertNull(focusKey(keys.take(2), listOf(), null)) // no share: the grid
+        assertNull(focusKey(keys.take(1), listOf(), "2:camera")) // the picked person left
     }
 }

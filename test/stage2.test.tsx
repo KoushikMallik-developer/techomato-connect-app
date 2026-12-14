@@ -58,7 +58,7 @@ it("mention chips show names, unknown ids show @unknown, my mentions are highlig
 it("a huddle line shows the server's text, not a message with actions", () => {
   render(<MessageItem state={world()} m={msg(60, { kind: "huddle_ended", body: "Huddle ended · lasted 12 min" })} dispatch={() => {}} />);
   expect(screen.getByText("Huddle ended · lasted 12 min")).toBeTruthy();
-  expect(screen.queryByRole("toolbar")).toBeNull();
+  expect(screen.queryByRole("button", { name: /^More actions/ })).toBeNull();
 });
 
 it("shouldNotify follows the conversation's settings", () => {
@@ -134,10 +134,22 @@ it("Reply opens the thread and sends a reply with parentId; reactions toggle wit
   await userEvent.click(await within(log).findByRole("button", { name: /👍 1/ }));
   await waitFor(() => expect(within(log).getByRole("button", { name: /👍 2/ })).toHaveAttribute("aria-pressed", "true"));
   expect(calls.some((c) => c.method === "PUT" && c.path.startsWith("/messages/10/reactions/"))).toBe(true);
-  await userEvent.click(within(log).getByRole("button", { name: /Reply in thread/ }));
+  await userEvent.click(within(log).getAllByRole("button", { name: /^More actions/ })[0]);
+  await userEvent.click(screen.getByRole("menuitem", { name: /Reply in thread/ }));
   const thread = await screen.findByRole("complementary", { name: "Thread" });
   await userEvent.type(within(thread).getByRole("textbox", { name: "Message reply" }), "in the thread{Enter}");
   await waitFor(() => expect(calls.find((c) => c.method === "POST" && c.path === "/conversations/1/messages")?.body).toMatchObject({ body: "in the thread", parentId: 10, alsoInChannel: false }));
   expect(await within(thread).findByText("in the thread")).toBeInTheDocument();
   expect(within(log).queryByText("in the thread")).toBeNull();
+});
+
+it("a message's reactions, reply and save sit behind its ⋯ button", async () => {
+  const onReply = vi.fn();
+  render(<MessageItem state={world()} m={msg(61)} dispatch={() => {}} onReply={onReply} />);
+  expect(screen.queryByRole("button", { name: /^Reply in thread/ })).toBeNull(); // no hover toolbar
+  await userEvent.click(screen.getByRole("button", { name: /^More actions/ }));
+  for (const name of [/^React with ✅/, /^React to/, /^Save/, /^Copy link$/]) expect(screen.getByRole("menuitem", { name })).toBeTruthy();
+  await userEvent.click(screen.getByRole("menuitem", { name: /^Reply in thread/ }));
+  expect(onReply).toHaveBeenCalledWith(expect.objectContaining({ id: 61 }));
+  expect(screen.queryByRole("menu")).toBeNull(); // choosing closes it
 });

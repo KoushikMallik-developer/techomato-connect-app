@@ -1,11 +1,21 @@
-//! A huddle's audio: joins the LiveKit room, sends the microphone, plays everyone else, and reports who is in it.
+//! A huddle: joins the LiveKit room, sends the microphone, plays everyone else, shows their cameras and shared screens,
+//! and reports who is in it.
 use livekit::options::TrackPublishOptions;
 use livekit::prelude::*;
+use livekit::webrtc::video_frame::{native::VideoFrameBufferExt, VideoBuffer, VideoFormatType};
+use livekit::webrtc::video_stream::native::NativeVideoStream;
 use livekit::PlatformAudio;
-use std::{sync::mpsc, time::Duration};
+use std::{collections::HashMap, sync::atomic::{AtomicBool, Ordering}, sync::mpsc, sync::Arc, time::{Duration, Instant}};
+use tokio_stream::StreamExt;
+
+/// Pictures wider than this are shrunk before they reach the screen: a shared 4K desktop is no sharper in a window.
+const MAX_WIDTH: u32 = 1600;
+/// A picture is passed on at most this often.
+const FRAME_GAP: Duration = Duration::from_millis(66);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Member {
+    pub identity: String, // the user id, as text: ties a person to their camera
     pub name: String,
     pub speaking: bool,
     pub muted: bool,
@@ -15,6 +25,7 @@ pub struct Member {
 /// What the person asks of a running huddle.
 pub enum Cmd {
     Mute(bool),
+    Watch(bool), // whether anyone is looking at the video: when not, frames are not decoded
     Leave,
 }
 
@@ -23,20 +34,27 @@ pub enum Msg {
     Roster(Vec<Member>),
     Note(String), // e.g. the microphone could not be opened: you can still listen
     Ended(Option<String>), // None: left normally
+    /// A new picture of someone's camera or shared screen, as RGBA.
+    Video { identity: String, who: String, screen: bool, size: [usize; 2], rgba: Vec<u8> },
+    /// Their camera or screen was switched off or back on.
+    VideoOff { identity: String, screen: bool, off: bool },
+    /// Their camera or screen is gone.
+    VideoGone { identity: String, screen: bool },
 }
 
 /// Connects in the background; `report` is called from that thread. Dropping the returned sender also leaves.
-pub fn join(url: String, token: String, report: impl Fn(Msg) + Send + 'static) -> mpsc::Sender<Cmd> {
+pub fn join(url: String, token: String, report: impl Fn(Msg) + Send + Sync + 'static) -> mpsc::Sender<Cmd> {
     let (tx, rx) = mpsc::channel();
+    let report: Arc<dyn Fn(Msg) + Send + Sync> = Arc::new(report);
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a tokio runtime");
-        let err = rt.block_on(run(url, token, rx, &report)).err();
+        let err = rt.block_on(run(url, token, rx, report.clone())).err();
         report(Msg::Ended(err));
     });
     tx
 }
 
-async fn run(url: String, token: String, cmds: mpsc::Receiver<Cmd>, report: &impl Fn(Msg)) -> Result<(), String> {
+async fn run(url: String, token: String, cmds: mpsc::Receiver<Cmd>, report: Arc<dyn Fn(Msg) + Send + Sync>) -> Result<(), String> {
     let (room, mut events) = Room::connect(&url, &token, RoomOptions::default()).await.map_err(|e| e.to_string())?;
     // keep `audio` alive for the whole huddle: it owns the microphone and the speakers
     let audio = PlatformAudio::new();
@@ -53,11 +71,39 @@ async fn run(url: String, token: String, cmds: mpsc::Receiver<Cmd>, report: &imp
         Err(e) => report(Msg::Note(format!("No audio device: {e}"))),
     }
     let mut muted = false;
+    let watching = Arc::new(AtomicBool::new(false));
+    let mut feeds: HashMap<(String, bool), tokio::task::JoinHandle<()>> = HashMap::new(); // a task per camera or screen being shown
     let mut tick = tokio::time::interval(Duration::from_millis(400));
     loop {
         tokio::select! {
             ev = events.recv() => match ev {
                 Some(RoomEvent::Disconnected { .. }) | None => break,
+                Some(RoomEvent::TrackSubscribed { track: RemoteTrack::Video(video), publication, participant }) => {
+                    let (identity, screen) = (participant.identity().to_string(), publication.source() == TrackSource::Screenshare);
+                    let who = participant.name();
+                    let (r, id, watching) = (report.clone(), identity.clone(), watching.clone());
+                    let task = tokio::spawn(async move {
+                        let mut stream = NativeVideoStream::new(video.rtc_track());
+                        let mut last = Instant::now() - FRAME_GAP;
+                        let mut first = true; // one picture of a shared screen always goes up, so the huddle bar can offer it
+                        while let Some(frame) = stream.next().await {
+                            if last.elapsed() < FRAME_GAP { continue }
+                            if !watching.load(Ordering::Relaxed) && !(screen && first) { continue }
+                            last = Instant::now();
+                            if let Some((size, rgba)) = to_rgba(&*frame.buffer) { first = false; r(Msg::Video { identity: id.clone(), who: who.clone(), screen, size, rgba }) }
+                        }
+                    });
+                    if let Some(old) = feeds.insert((identity, screen), task) { old.abort() }
+                }
+                Some(RoomEvent::TrackUnsubscribed { track: RemoteTrack::Video(_), publication, participant }) => {
+                    let key = (participant.identity().to_string(), publication.source() == TrackSource::Screenshare);
+                    if let Some(old) = feeds.remove(&key) { old.abort() }
+                    report(Msg::VideoGone { identity: key.0, screen: key.1 });
+                }
+                Some(RoomEvent::TrackMuted { participant: Participant::Remote(p), publication }) if publication.kind() == TrackKind::Video =>
+                    report(Msg::VideoOff { identity: p.identity().to_string(), screen: publication.source() == TrackSource::Screenshare, off: true }),
+                Some(RoomEvent::TrackUnmuted { participant: Participant::Remote(p), publication }) if publication.kind() == TrackKind::Video =>
+                    report(Msg::VideoOff { identity: p.identity().to_string(), screen: publication.source() == TrackSource::Screenshare, off: false }),
                 _ => {}
             },
             _ = tick.tick() => {
@@ -67,7 +113,8 @@ async fn run(url: String, token: String, cmds: mpsc::Receiver<Cmd>, report: &imp
                             muted = m;
                             if let Some(t) = &mic { if m { t.mute() } else { t.unmute() } }
                         }
-                        Ok(Cmd::Leave) | Err(mpsc::TryRecvError::Disconnected) => { let _ = room.close().await; drop(audio); return Ok(()) }
+                        Ok(Cmd::Watch(w)) => watching.store(w, Ordering::Relaxed),
+                        Ok(Cmd::Leave) | Err(mpsc::TryRecvError::Disconnected) => { feeds.values().for_each(|t| t.abort()); let _ = room.close().await; drop(audio); return Ok(()) }
                         Err(mpsc::TryRecvError::Empty) => break,
                     }
                 }
@@ -75,21 +122,54 @@ async fn run(url: String, token: String, cmds: mpsc::Receiver<Cmd>, report: &imp
             }
         }
     }
+    feeds.values().for_each(|t| t.abort());
     Err("The connection to the huddle was lost".into())
+}
+
+/// One picture as RGBA bytes (shrunk if it is very wide), or None if it cannot be converted.
+fn to_rgba(buf: &dyn VideoBuffer) -> Option<([usize; 2], Vec<u8>)> {
+    let (w, h) = (buf.width(), buf.height());
+    if w < 2 || h < 2 { return None }
+    let mut i420 = buf.as_native().map(|n| n.to_i420()).or_else(|| buf.as_i420().map(|b| b.to_i420()))?;
+    let (dw, dh) = if w > MAX_WIDTH { (MAX_WIDTH & !1, ((h as u64 * MAX_WIDTH as u64 / w as u64) as u32).max(2) & !1) } else { (w & !1, h & !1) };
+    if (dw, dh) != (i420.width(), i420.height()) { i420 = i420.scale(dw as i32, dh as i32) }
+    let mut rgba = vec![0u8; dw as usize * dh as usize * 4];
+    i420.to_argb(VideoFormatType::ABGR, &mut rgba, dw * 4, dw as i32, dh as i32); // libyuv's ABGR is the bytes R, G, B, A
+    Some(([dw as usize, dh as usize], rgba))
 }
 
 fn roster(room: &Room, muted: bool) -> Vec<Member> {
     let me = room.local_participant();
-    let mut out = vec![Member { name: me.name(), speaking: me.is_speaking() && !muted, muted, me: true }];
+    let mut out = vec![Member { identity: me.identity().to_string(), name: me.name(), speaking: me.is_speaking() && !muted, muted, me: true }];
     for p in room.remote_participants().values() {
         let talking = p.track_publications().values().any(|t| t.source() == TrackSource::Microphone && !t.is_muted());
-        out.push(Member { name: p.name(), speaking: p.is_speaking(), muted: !talking, me: false });
+        out.push(Member { identity: p.identity().to_string(), name: p.name(), speaking: p.is_speaking(), muted: !talking, me: false });
     }
     out
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn red_video_comes_out_red() { // pins libyuv's ABGR byte order: R, G, B, A
+        let mut buf = livekit::webrtc::video_frame::I420Buffer::new(4, 4);
+        let (y, u, v) = buf.data_mut();
+        y.fill(81); u.fill(90); v.fill(240); // BT.601 red
+        let (size, px) = super::to_rgba(&buf).unwrap();
+        assert_eq!(size, [4, 4]);
+        assert!(px[0] > 200 && px[1] < 60 && px[2] < 60 && px[3] == 255, "first pixel was {:?}", &px[..4]);
+    }
+
+    #[test]
+    fn a_very_wide_picture_is_shrunk_to_an_even_size() {
+        let mut buf = livekit::webrtc::video_frame::I420Buffer::new(3200, 1801);
+        let (y, u, v) = buf.data_mut();
+        y.fill(81); u.fill(90); v.fill(240);
+        let (size, px) = super::to_rgba(&buf).unwrap();
+        assert_eq!(size, [1600, 900]);
+        assert!(px[0] > 200 && px[2] < 60);
+    }
+
     use super::*;
     use crate::api::{Api, Conversation};
     use std::sync::{Arc, Mutex};
@@ -105,6 +185,7 @@ mod tests {
             Msg::Roster(r) => s.lock().unwrap().0 = r,
             Msg::Note(n) => s.lock().unwrap().2.push(n),
             Msg::Ended(e) => s.lock().unwrap().1 = Some(e),
+            _ => {}
         });
         (tx, seen)
     }

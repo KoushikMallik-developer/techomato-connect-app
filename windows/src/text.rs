@@ -6,6 +6,25 @@ pub fn local(created_at: &str) -> Option<DateTime<Local>> {
     DateTime::parse_from_rfc3339(created_at).ok().map(|t| t.with_timezone(&Local))
 }
 
+/// The time of day in the format this computer's region uses: "3:05 PM" or "15:05".
+pub fn hm() -> &'static str {
+    static F: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+    F.get_or_init(|| if uses_24_hour() { "%H:%M" } else { "%-I:%M %p" })
+}
+
+/// Windows: the short time format has an `H` when the clock is 24-hour. Elsewhere we keep the 12-hour clock.
+#[cfg(windows)]
+fn uses_24_hour() -> bool {
+    extern "system" { fn GetLocaleInfoEx(name: *const u16, kind: u32, out: *mut u16, len: i32) -> i32; }
+    const LOCALE_SSHORTTIME: u32 = 0x79;
+    let mut out = [0u16; 80];
+    // a null name is the signed-in person's own region settings
+    let n = unsafe { GetLocaleInfoEx(std::ptr::null(), LOCALE_SSHORTTIME, out.as_mut_ptr(), out.len() as i32) };
+    out[..n.max(0) as usize].contains(&(b'H' as u16))
+}
+#[cfg(not(windows))]
+fn uses_24_hour() -> bool { false }
+
 /// "Today", "Yesterday", or "Monday, 14 December" (with the year when it is not this year).
 pub fn day_label(day: NaiveDate, today: NaiveDate) -> String {
     match (today - day).num_days() {
@@ -87,6 +106,11 @@ pub fn step(ids: &[i64], current: Option<i64>, delta: isize) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_clock_is_one_of_two_formats() {
+        assert!(["%H:%M", "%-I:%M %p"].contains(&hm()));
+    }
+
     #[test]
     fn presets_land_in_the_future_and_skip_a_duplicate_monday() {
         use chrono::{Datelike, TimeZone};

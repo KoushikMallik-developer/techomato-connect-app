@@ -33,7 +33,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("io.livekit:livekit-android:2.32.0") // huddle audio
+    implementation("io.livekit:livekit-android:2.32.0") // huddle audio, camera and screen share
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303") // the JVM tests have only stubs of android.org.json
 }
