@@ -175,6 +175,7 @@ struct App {
     busy: bool,
     show_password: bool,
     title: String,
+    bar: Option<(egui::Color32, egui::Color32)>, // the colours the window title bar was last given
     notice: String, // a calm message, e.g. where a downloaded file went
     auto_sign_in: bool, // debug builds only: sign in at once with CONNECT_EMAIL and CONNECT_PASSWORD, for screenshots and tests
     focus_email: bool, // put the cursor in the first empty field once, when the sign-in screen first shows
@@ -189,7 +190,7 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
             tx, rx, server: DEFAULT_SERVER.into(),
-            email: String::new(), password: String::new(), busy: false, show_password: false, title: String::new(), notice: String::new(), focus_email: true, error: String::new(), session: None, auto_sign_in: false,
+            email: String::new(), password: String::new(), busy: false, show_password: false, title: String::new(), bar: None, notice: String::new(), focus_email: true, error: String::new(), session: None, auto_sign_in: false,
         };
         #[cfg(debug_assertions)]
         if let Ok(server) = std::env::var("CONNECT_SERVER") { app.server = server } // for testing against a local server; release builds ignore it
@@ -733,17 +734,17 @@ impl App {
         let wide = ui.available_width() >= 820.0;
         if wide {
             egui::Panel::left("brand").exact_size(ui.available_width() / 2.0).resizable(false).frame(egui::Frame::new().fill(pal.chrome).inner_margin(egui::Margin::symmetric(72, 0))).show_inside(ui, |ui| {
-                let white = |a: u8| egui::Color32::from_white_alpha(a);
+                let white = |a: u8| pal.ink(a);
                 ui.vertical(|ui| {
                     ui.add_space((ui.available_height() - 470.0).max(40.0) / 2.0);
                     ui.horizontal(|ui| {
                         slack::logo(ui, 84.0);
                         ui.add_space(8.0);
-                        ui.label(slack::black("techomato", 38.0).color(egui::Color32::WHITE));
+                        ui.label(slack::black("techomato", 38.0).color(pal.on));
                         ui.label(egui::RichText::new("connect").size(38.0).color(white(235)));
                     });
                     ui.add_space(40.0);
-                    ui.label(slack::black("Where\nTechomato talks.", 52.0).color(egui::Color32::WHITE));
+                    ui.label(slack::black("Where\nTechomato talks.", 52.0).color(pal.on));
                     ui.add_space(12.0);
                     ui.label(egui::RichText::new("Techomato's own chat, on servers Techomato runs.").size(18.0).color(white(217)));
                     ui.add_space(28.0);
@@ -836,13 +837,13 @@ impl App {
         }
         let unread_all: i64 = s.conversations.iter().filter(|c| !c.muted).map(|c| c.unread).sum();
         let unread_dms: i64 = s.conversations.iter().filter(|c| !c.muted && c.kind != "channel").map(|c| c.unread).sum();
-        let white = |a: u8| egui::Color32::from_white_alpha(a);
+        let white = |a: u8| pal.ink(a);
         egui::Panel::top("topbar").exact_size(40.0).resizable(false).frame(egui::Frame::new().fill(pal.chrome)).show(ui, |ui| {
             let rect = ui.max_rect();
             ui.horizontal_centered(|ui| {
                 ui.add_space(14.0);
                 slack::logo(ui, 26.0);
-                ui.label(slack::black("techomato", 17.0).color(egui::Color32::WHITE));
+                ui.label(slack::black("techomato", 17.0).color(pal.on));
                 ui.label(egui::RichText::new("connect").size(17.0).color(white(217)));
             });
             let width = (rect.width() - 460.0).min(640.0);
@@ -884,7 +885,7 @@ impl App {
             });
         });
         egui::Panel::left("nav").default_size(250.0).size_range(200.0..=380.0).frame(egui::Frame::new().fill(pal.side).inner_margin(egui::Margin::symmetric(8, 8))).show(ui, |ui| {
-            if slack::new_message(ui) { s.dialog = Some(Dialog::NewDm { picked: HashSet::new(), filter: String::new() }) }
+            if slack::new_message(ui, &pal) { s.dialog = Some(Dialog::NewDm { picked: HashSet::new(), filter: String::new() }) }
             ui.add_space(6.0);
             if slack::side_row(ui, Lead::Icon("inbox"), "All unreads", s.only_unread || unread_all > 0, s.only_unread, 0, &pal).clicked() { s.only_unread = !s.only_unread; s.rail = 0 }
             if slack::side_row(ui, Lead::Icon("threads"), "Threads", false, false, 0, &pal).clicked() { s.lists.loaded = false; s.dialog = Some(Dialog::Lists { tab: 3 }); gos.push(Go::LoadLists) }
@@ -897,7 +898,7 @@ impl App {
                     if rows.is_empty() && !matches!(heading.as_str(), "Channels" | "Direct messages") { continue }
                     if s.rail == 1 && !is_dm { continue }
                     let open = !s.closed.contains(&heading);
-                    if slack::side_heading(ui, &heading, open) { if open { s.closed.insert(heading.clone()); } else { s.closed.remove(&heading); } }
+                    if slack::side_heading(ui, &heading, open, &pal) { if open { s.closed.insert(heading.clone()); } else { s.closed.remove(&heading); } }
                     if open {
                         for c in rows.iter().map(|&i| &s.conversations[i]).filter(|c| !s.only_unread || c.unread > 0 || s.open == Some(c.id)) {
                             let unread = c.unread > 0 && !c.muted;
@@ -1466,8 +1467,11 @@ fn icon() -> egui::IconData {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.session.is_none() { theme::Prefs::sign_in_look(&ctx) }
+        let p = theme::pal(ui.visuals().dark_mode);
+        if self.bar != Some((p.chrome, p.on)) && theme::title_bar(frame, &p) { self.bar = Some((p.chrome, p.on)) } // retried until the window exists
         while let Ok(event) = self.rx.try_recv() { self.handle(&ctx, event) }
         let title = window_title(self.session.as_ref().map_or(0, |s| s.conversations.iter().filter(|c| !c.muted).map(|c| c.unread).sum()));
         if title != self.title {
@@ -1488,7 +1492,7 @@ fn main() -> eframe::Result {
     eframe::run_native("Techomato Connect", options, Box::new(|cc| {
         slack::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx);
-        theme::Prefs::load().apply(&cc.egui_ctx); // the sign-in page too, not only after signing in
+        theme::Prefs::default().apply(&cc.egui_ctx); // the sign-in page is always Light; the saved theme applies after signing in
         Ok(Box::new(App::new()))
     }))
 }

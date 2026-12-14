@@ -12,24 +12,24 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-it("defaults to the Slack theme and ignores an unknown saved value", () => {
-  expect(savedTheme()).toBe("slack");
+it("defaults to the Light theme and ignores an unknown saved value", () => {
+  expect(savedTheme()).toBe("light");
   localStorage.setItem("connect-theme", "neon");
-  expect(savedTheme()).toBe("slack");
+  expect(savedTheme()).toBe("light");
 });
 
 it("Preferences → Themes applies the pick at once and remembers it", async () => {
   applyTheme(savedTheme());
   installFakeApi({ "GET /me": { json: user }, "GET /users": { json: [user] }, "GET /conversations": { json: [general] }, "GET /conversations/1/messages": { json: [] } });
   render(<App />);
-  expect(document.documentElement.dataset.theme).toBe("slack");
+  expect(document.documentElement.dataset.theme).toBe("light");
   await userEvent.click(await screen.findByRole("button", { name: "You" }));
   await userEvent.click(screen.getByRole("menuitem", { name: "Preferences" }));
   const dialog = screen.getByRole("dialog", { name: "Preferences" });
-  expect(within(dialog).getByRole("radio", { name: /Aubergine/ })).toBeChecked();
-  await userEvent.click(within(dialog).getByRole("radio", { name: /Techomato/ }));
+  expect(within(dialog).getByRole("radio", { name: /^Light/ })).toBeChecked();
+  await userEvent.click(within(dialog).getByRole("radio", { name: /^Techomato/ }));
   expect(document.documentElement.dataset.theme).toBe("techomato");
   expect(savedTheme()).toBe("techomato");
-  await userEvent.click(within(dialog).getByRole("radio", { name: /Dark/ }));
+  await userEvent.click(within(dialog).getByRole("radio", { name: /^Dark/ }));
   expect(document.documentElement.dataset.theme).toBe("dark");
 });

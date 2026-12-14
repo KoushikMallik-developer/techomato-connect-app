@@ -1,5 +1,5 @@
 /* Techomato Connect: Slack's desktop layout and look (aubergine chrome, Lato, white message pane). */
-/* Colour themes. Slack is the default; the others are picked in Preferences and set on <html data-theme>. */
+/* Colour themes. Light is the default; the others are picked in Preferences and set on <html data-theme>. */
 :root, [data-theme="slack"] {
   --chrome: #3f0e40;            /* top bar and rail */
   --on-chrome: #ffffff;         /* text and icons on the top bar and rail */
@@ -49,41 +49,25 @@
   --z-lightbox: 60;             /* full-screen image viewer */
   color-scheme: light;
 }
-/* Techomato: tomato-wine sidebar, tomato buttons. */
-[data-theme="techomato"] {
-  --focus-on-side: #f0806a;
-  --chrome: #2e0d13;
-  --side: #3b1219;
-  --side-active: #f4d6cf;
-  --side-active-text: #3b1219;
-  --primary: #c8452d;
-  --primary-hover: #b03a26;
-  --brand-btn: #c8452d;
-  --badge: #c8452d;             /* white 12px counts need 4.5:1 */
-  --link: #b03a26;
-  --highlight: #b03a26;
-  --focus: #c8452d;
-  --mention-bg: rgb(200 69 45 / .1);
-}
-/* Light: pale sidebar and top bar, dark text. */
+/* Light (the default): pale sidebar and top bar, dark text, Techomato orange where Slack uses blue. */
 [data-theme="light"] {
-  --focus-on-side: #1264a3;     /* pale sidebar: the usual dark blue */
+  --focus-on-side: #b03a26;     /* pale sidebar: dark orange */
   --chrome: #ebeaeb;
   --on-chrome: #1d1c1d;
   --side: #f8f8f8;
   --side-text: rgb(29 28 29 / .75);
   --side-strong: #1d1c1d;
   --side-hover: rgb(29 28 29 / .06);
-  --side-active: #1164a3;
+  --side-active: #c8452d;       /* white text 4.8:1 */
   --side-active-text: #ffffff;
-  --brand-btn: #1164a3;
+  --brand-btn: #c8452d;
+  --link: #b03a26;
+  --highlight: #b03a26;
+  --focus: #c8452d;
+  --mention-bg: rgb(200 69 45 / .1);
 }
-/* Dark: everything dark, as Slack's dark mode. */
-[data-theme="dark"] {
-  --chrome: #1a1d21;
-  --side: #19171d;
-  --side-active: #1164a3;
-  --side-active-text: #ffffff;
+/* Dark and Techomato share the dark neutrals; they differ in their accent colour. */
+[data-theme="dark"], [data-theme="techomato"] {
   --bg: #1a1d21;
   --surface: #222529;
   --hover: #222529;
@@ -97,14 +81,45 @@
   --field-border: #737578;
   --error-text: #f4729a;
   --code: #f27aa0;
-  --brand-btn: #1164a3;
-  --link: #1d9bd1;
-  --focus: #1d9bd1;
-  --mention-bg: rgb(29 155 209 / .18);
   --mention-me-bg: #4a3f1c;
   --mention-me-text: #f2d890;
   --shadow: 0 0 0 1px rgb(255 255 255 / .1), 0 4px 12px 0 rgb(0 0 0 / .5);
   color-scheme: dark;
+}
+/* The huddle is a dark island on every page: in Light and Techomato its accents follow the page's orange, not Dark's blue. */
+[data-theme="light"] [data-theme="dark"], [data-theme="techomato"] [data-theme="dark"] {
+  --focus: #f0806a;
+  --link: #f0806a;
+  --brand-btn: #c8452d;
+  --side-active: #c8452d;
+  --mention-bg: rgb(240 128 106 / .16);
+}
+/* Dark: everything dark, as Slack's dark mode. */
+[data-theme="dark"] {
+  --chrome: #1a1d21;
+  --side: #19171d;
+  --side-active: #1164a3;
+  --side-active-text: #ffffff;
+  --brand-btn: #1164a3;
+  --link: #1d9bd1;
+  --focus: #1d9bd1;
+  --mention-bg: rgb(29 155 209 / .18);
+}
+/* Techomato: dark neutral bars like Dark, with Techomato orange for the active row, buttons, links and focus. */
+[data-theme="techomato"] {
+  --focus-on-side: #f0806a;
+  --chrome: #121316;
+  --side: #1a1b1f;
+  --side-active: #c8452d;
+  --side-active-text: #ffffff;
+  --primary: #c8452d;
+  --primary-hover: #b03a26;
+  --brand-btn: #c8452d;
+  --badge: #c8452d;             /* white 12px counts need 4.5:1 */
+  --link: #f0806a;              /* 7:1 on the dark pane */
+  --highlight: #c8452d;
+  --focus: #f0806a;
+  --mention-bg: rgb(240 128 106 / .16);
 }
 
 * { box-sizing: border-box; }

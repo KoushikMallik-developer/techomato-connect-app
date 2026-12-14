@@ -6,9 +6,9 @@ import "@fontsource/lato/400-italic.css";
 import "@fontsource/lato/700.css";
 import "@fontsource/lato/900.css";
 import "./theme.css";
-import { applyTheme, savedTheme } from "./theme";
+import { applyTheme, firstPaintTheme } from "./theme";
 
-applyTheme(savedTheme()); // before the first paint, so the page never flashes the default colours
+applyTheme(firstPaintTheme()); // before the first paint, so the page never flashes the wrong colours
 
 const start = () =>
   createRoot(document.getElementById("root")!).render(

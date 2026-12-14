@@ -251,3 +251,12 @@ class FocusKeyTest {
         assertNull(focusKey(keys.take(1), listOf(), "2:camera")) // the picked person left
     }
 }
+
+class ThemeTest {
+    @Test fun `an unknown or old saved theme falls back to Light, and every theme's ink shows on its chrome`() {
+        assertEquals("light", themeOf("system").id)
+        assertEquals("techomato", themeOf("techomato").id)
+        assertEquals(listOf("light", "slack", "techomato", "dark"), Themes.map { it.id })
+        for (t in Themes) assertTrue(t.id, t.pal.on != t.pal.chrome && t.pal.text != t.pal.bg)
+    }
+}

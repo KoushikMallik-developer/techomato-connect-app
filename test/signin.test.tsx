@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App";
@@ -28,7 +28,7 @@ describe("sign-in", () => {
     installFakeApi({ "GET /me": unauth });
     render(<App />);
     expect(await screen.findByRole("heading", { level: 1, name: "Where Techomato talks." })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Sign in with your Techomato email" }));
+    await userEvent.click(within(screen.getByRole("main")).getByRole("button", { name: "Sign in" }));
     expect(await screen.findByLabelText("Email")).toBeInTheDocument();
     expect(location.hash).toBe("#/signin");
   });

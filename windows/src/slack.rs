@@ -94,11 +94,11 @@ pub fn avatar(ui: &mut Ui, name: &str, size: f32, online: Option<bool>, ring: Co
 }
 
 /// The "New message" tile at the top of the sidebar.
-pub fn new_message(ui: &mut Ui) -> bool {
+pub fn new_message(ui: &mut Ui, pal: &Pal) -> bool {
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-    ui.painter().rect_filled(rect, 6.0, Color32::from_white_alpha(if r.hovered() { 46 } else { 30 }));
-    paint_icon(ui, "compose", pos2(rect.center().x - 46.0, rect.center().y), 17.0, Color32::WHITE);
-    ui.painter().text(pos2(rect.center().x - 30.0, rect.center().y), egui::Align2::LEFT_CENTER, "New message", FontId::new(15.0, bold_family()), Color32::WHITE);
+    ui.painter().rect_filled(rect, 6.0, pal.ink(if r.hovered() { 46 } else { 30 }));
+    paint_icon(ui, "compose", pos2(rect.center().x - 46.0, rect.center().y), 17.0, pal.on);
+    ui.painter().text(pos2(rect.center().x - 30.0, rect.center().y), egui::Align2::LEFT_CENTER, "New message", FontId::new(15.0, bold_family()), pal.on);
     r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
@@ -107,14 +107,14 @@ pub fn rail_item(ui: &mut Ui, icon: &str, label: &str, active: bool, count: i64,
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click());
     let tile = Rect::from_center_size(pos2(rect.center().x, rect.top() + 22.0), vec2(36.0, 36.0));
     let fill = if active { 64 } else if r.hovered() { 51 } else { 0 };
-    ui.painter().rect_filled(tile, 8.0, Color32::from_white_alpha(fill));
-    paint_icon(ui, icon, tile.center(), 22.0, Color32::WHITE);
+    ui.painter().rect_filled(tile, 8.0, pal.ink(fill));
+    paint_icon(ui, icon, tile.center(), 22.0, pal.on);
     if count > 0 {
         let at = tile.right_top() + vec2(-2.0, 4.0);
         ui.painter().circle(at, 8.0, pal.badge, egui::Stroke::new(2.0, pal.chrome));
         ui.painter().text(at, egui::Align2::CENTER_CENTER, count.min(9).to_string(), FontId::new(10.0, bold_family()), Color32::WHITE);
     }
-    ui.painter().text(pos2(rect.center().x, rect.top() + 48.0), egui::Align2::CENTER_CENTER, label, FontId::new(11.5, bold_family()), Color32::WHITE);
+    ui.painter().text(pos2(rect.center().x, rect.top() + 48.0), egui::Align2::CENTER_CENTER, label, FontId::new(11.5, bold_family()), pal.on);
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -124,8 +124,8 @@ pub enum Lead<'a> { Icon(&'static str), Person(&'a str, Option<bool>), Nothing }
 /// One sidebar row: icon or avatar, a name that is cut with "…" when long, and a red count.
 pub fn side_row(ui: &mut Ui, lead: Lead, text: &str, strong: bool, active: bool, count: i64, pal: &Pal) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
-    if active { ui.painter().rect_filled(rect, 6.0, pal.side_active); } else if r.hovered() { ui.painter().rect_filled(rect, 6.0, Color32::from_white_alpha(20)); }
-    let color = if active { pal.side_active_text } else if strong { Color32::WHITE } else { Color32::from_white_alpha(178) };
+    if active { ui.painter().rect_filled(rect, 6.0, pal.side_active); } else if r.hovered() { ui.painter().rect_filled(rect, 6.0, pal.ink(20)); }
+    let color = if active { pal.side_active_text } else if strong { pal.on } else { pal.ink(178) };
     let mut x = rect.left() + 10.0;
     match lead {
         Lead::Icon(name) => { paint_icon(ui, name, pos2(x + 8.0, rect.center().y), 17.0, color); x += 26.0 }
@@ -150,11 +150,11 @@ pub fn side_row(ui: &mut Ui, lead: Lead, text: &str, strong: bool, active: bool,
 }
 
 /// A collapsible sidebar heading ("Channels"); true when clicked.
-pub fn side_heading(ui: &mut Ui, text: &str, open: bool) -> bool {
+pub fn side_heading(ui: &mut Ui, text: &str, open: bool, pal: &Pal) -> bool {
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
-    if r.hovered() { ui.painter().rect_filled(rect, 6.0, Color32::from_white_alpha(20)); }
-    paint_icon(ui, if open { "chevron" } else { "forward" }, pos2(rect.left() + 18.0, rect.center().y), 14.0, Color32::from_white_alpha(178));
-    ui.painter().text(pos2(rect.left() + 36.0, rect.center().y), egui::Align2::LEFT_CENTER, text, FontId::new(15.0, bold_family()), Color32::from_white_alpha(178));
+    if r.hovered() { ui.painter().rect_filled(rect, 6.0, pal.ink(20)); }
+    paint_icon(ui, if open { "chevron" } else { "forward" }, pos2(rect.left() + 18.0, rect.center().y), 14.0, pal.ink(178));
+    ui.painter().text(pos2(rect.left() + 36.0, rect.center().y), egui::Align2::LEFT_CENTER, text, FontId::new(15.0, bold_family()), pal.ink(178));
     r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 

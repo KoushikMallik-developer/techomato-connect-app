@@ -87,7 +87,7 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
     var searching by mutableStateOf(false)
     val hasOlder = mutableStateMapOf<Long, Boolean>() // whether a conversation may have messages before the ones loaded
 
-    var theme by mutableStateOf(prefs.getString("theme", "system")!!) // "system", "light" or "dark"
+    var theme by mutableStateOf(prefs.getString("theme", "light")!!) // an id from Themes
     var notifications by mutableStateOf(prefs.getBoolean("notifications", true))
     var sections by mutableStateOf(listOf<Section>())
     var groups by mutableStateOf<List<Group>?>(null) // null while loading

@@ -91,6 +91,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.res.painterResource
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -108,6 +109,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.KeyboardType
@@ -133,15 +135,19 @@ class MainActivity : ComponentActivity() {
             registerForActivityResult(ActivityResultContracts.RequestPermission()) {}.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         setContent {
-            val dark = when (model.theme) { "light" -> false; "dark" -> true; else -> isSystemInDarkTheme() }
-            val pal = if (dark) DarkPal else LightPal
-            CompositionLocalProvider(LocalPal provides pal) { MaterialTheme(colorScheme = scheme(pal, dark), typography = SlackType) {
+            val theme = themeOf(if (model.me == null && !model.restoring) "light" else model.theme) // the sign-in page is always Light
+            val dark = theme.dark
+            val pal = theme.pal
+            CompositionLocalProvider(LocalPal provides pal, LocalContentColor provides pal.text) { MaterialTheme(colorScheme = scheme(pal, dark), typography = SlackType) {
                 val startHuddle = rememberStartHuddle(model)
                 val wide = LocalConfiguration.current.screenWidthDp >= 600 // tablet or landscape: list and chat side by side
                 val listOnly = model.me != null && !wide && model.open == null && model.thread == null // the purple channel list fills the screen
                 val signedOut = model.me == null && !model.restoring // the purple brand header sits under the status bar
                 SideEffect { // light status-bar icons over the purple list, dark ones over white
-                    WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !dark && !listOnly && !signedOut
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = if (listOnly || signedOut) pal.on.luminance() < 0.5f else !dark // dark icons over a pale bar
+                        isAppearanceLightNavigationBars = !dark // the phone's own setting must not decide this
+                    }
                 }
                 Column(Modifier.fillMaxSize().background(if (listOnly) pal.chrome else if (signedOut) pal.chrome else MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding()) {
                     if (model.me != null) { if (!model.stageOpen) HuddleStrip(model); RingDialog(model, startHuddle) }
@@ -197,11 +203,11 @@ private fun SignIn(model: ConnectModel) {
         Column(Modifier.fillMaxWidth().background(pal.chrome).padding(24.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Logo(36.dp)
-                Text("  techomato", color = Color.White, fontWeight = FontWeight.Black, fontSize = 22.sp)
-                Text(" connect", color = Color.White, fontSize = 22.sp)
+                Text("  techomato", color = pal.on, fontWeight = FontWeight.Black, fontSize = 22.sp)
+                Text(" connect", color = pal.on, fontSize = 22.sp)
             }
-            Text("Where Techomato talks.", Modifier.padding(top = 24.dp), color = Color.White, fontWeight = FontWeight.Black, fontSize = 32.sp, lineHeight = 38.sp)
-            Text("Techomato's own chat, on servers Techomato runs.", Modifier.padding(top = 8.dp), color = Color.White.copy(alpha = 0.8f), fontSize = 16.sp)
+            Text("Where Techomato talks.", Modifier.padding(top = 24.dp), color = pal.on, fontWeight = FontWeight.Black, fontSize = 32.sp, lineHeight = 38.sp)
+            Text("Techomato's own chat, on servers Techomato runs.", Modifier.padding(top = 8.dp), color = pal.on.copy(alpha = 0.8f), fontSize = 16.sp)
         }
         Column(Modifier.padding(24.dp)) {
             Text("Sign in to Techomato", color = pal.text, fontWeight = FontWeight.Black, fontSize = 26.sp)
@@ -234,7 +240,7 @@ private fun SignIn(model: ConnectModel) {
 @Composable
 private fun SideRow(text: String, selected: Boolean = false, strong: Boolean = false, quiet: Boolean = false, count: Int = 0, onClick: () -> Unit, lead: @Composable (Color) -> Unit) {
     val pal = LocalPal.current
-    val tint = if (selected) pal.sideActiveText else if (quiet) Color.White.copy(alpha = 0.55f) else Color.White
+    val tint = if (selected) pal.sideActiveText else if (quiet) pal.on.copy(alpha = 0.55f) else pal.on
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).background(if (selected) pal.sideActive else Color.Transparent, RoundedCornerShape(6.dp))
         .tap(selected = selected, onClick = onClick).padding(horizontal = 10.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
         lead(tint)
@@ -278,10 +284,10 @@ private fun Conversations(model: ConnectModel) {
         Column(Modifier.fillMaxWidth().background(pal.chrome).padding(start = 12.dp, end = 12.dp, bottom = 10.dp)) {
             Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Logo(26.dp)
-                Text("  techomato", color = Color.White, fontWeight = FontWeight.Black, fontSize = 18.sp)
-                Text(" connect", color = Color.White, fontSize = 18.sp)
+                Text("  techomato", color = pal.on, fontWeight = FontWeight.Black, fontSize = 18.sp)
+                Text(" connect", color = pal.on, fontSize = 18.sp)
             }
-            Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).background(Color.White.copy(alpha = 0.18f), RoundedCornerShape(6.dp)).tap("Search Techomato") { dialog = "search" }.padding(horizontal = 10.dp),
+            Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).background(pal.on.copy(alpha = 0.18f), RoundedCornerShape(6.dp)).tap("Search Techomato") { dialog = "search" }.padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Ic(R.drawable.ic_search, dim, 16.dp)
                 Text("  Search Techomato", color = dim, fontSize = 14.sp)
@@ -292,10 +298,10 @@ private fun Conversations(model: ConnectModel) {
         val shown = model.conversations.filter { (!onlyUnread || it.unread > 0) && (!onlyDms || it.kind != "channel") }
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             item(key = "new") {
-                Row(Modifier.fillMaxWidth().padding(8.dp).background(Color.White.copy(alpha = 0.16f), RoundedCornerShape(6.dp)).tap("New message") { dialog = "dm" }.padding(vertical = 10.dp),
+                Row(Modifier.fillMaxWidth().padding(8.dp).background(pal.on.copy(alpha = 0.16f), RoundedCornerShape(6.dp)).tap("New message") { dialog = "dm" }.padding(vertical = 10.dp),
                     horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    Ic(R.drawable.ic_compose, Color.White, 18.dp)
-                    Text("  New message", color = Color.White, fontWeight = FontWeight.Bold)
+                    Ic(R.drawable.ic_compose, pal.on, 18.dp)
+                    Text("  New message", color = pal.on, fontWeight = FontWeight.Bold)
                 }
             }
             item(key = "unreads") { SideRow("All unreads", selected = onlyUnread, strong = true, onClick = { onlyUnread = !onlyUnread }) { Ic(R.drawable.ic_inbox, it, 18.dp) } }
@@ -312,7 +318,7 @@ private fun Conversations(model: ConnectModel) {
                     Row(Modifier.fillMaxWidth().tap(selected = open, onClick = { closed = if (open) closed + heading else closed - heading }).padding(start = 16.dp, top = 14.dp, bottom = 4.dp, end = 16.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Ic(R.drawable.ic_chevron, dim, 14.dp, Modifier.rotate(if (open) 0f else -90f))
-                        Text("  $heading", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("  $heading", color = pal.on, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 }
                 if (open) items(rows, key = { it.id }) { c ->
@@ -330,8 +336,8 @@ private fun Conversations(model: ConnectModel) {
         Row(Modifier.fillMaxWidth().background(pal.chrome).padding(vertical = 6.dp)) {
             @Composable fun RowScope.Tab(icon: Int, label: String, active: Boolean, onClick: () -> Unit) {
                 Column(Modifier.weight(1f).tap(role = Role.Tab, selected = active, onClick = onClick).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Ic(icon, if (active) Color.White else dim, 22.dp)
-                    Text(label, color = if (active) Color.White else dim, fontSize = 11.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                    Ic(icon, if (active) pal.on else dim, 22.dp)
+                    Text(label, color = if (active) pal.on else dim, fontSize = 11.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
                 }
             }
             Tab(R.drawable.ic_home, "Home", !onlyDms) { onlyDms = false; onlyUnread = false }

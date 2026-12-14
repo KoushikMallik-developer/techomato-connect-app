@@ -18,6 +18,7 @@ mime_guess = "2" # the type of a file being sent
 livekit = { version = "0.13", features = ["native-tls"] } # huddle audio
 tokio = { version = "1", features = ["rt", "macros", "time", "net"] } # LiveKit is async; one small runtime per huddle
 tokio-stream = "0.1" # reads the pictures of a shared screen or camera
+raw-window-handle = "0.6" # the window, to colour its title bar
 
 [profile.release]
 opt-level = "s"

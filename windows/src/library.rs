@@ -112,7 +112,7 @@ pub fn profile(ui: &mut egui::Ui, ctx: &egui::Context, name: &mut String, title:
 
 pub fn preferences(ui: &mut egui::Ui, p: &theme::Prefs, go: &mut Vec<Go>) {
     ui.label(egui::RichText::new("Theme").strong());
-    for (v, label) in [("system", "Same as Windows"), ("light", "Light"), ("dark", "Dark")] {
+    for (v, label) in theme::THEMES {
         if ui.radio(p.theme == v, label).clicked() && p.theme != v { go.push(Go::SetTheme(v.into())) }
     }
     ui.add_space(8.0);

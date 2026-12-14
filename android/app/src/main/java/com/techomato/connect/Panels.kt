@@ -377,7 +377,7 @@ internal fun ProfileDialog(model: ConnectModel, onDismiss: () -> Unit) {
 internal fun PreferencesDialog(model: ConnectModel, onDismiss: () -> Unit) {
     Sheet("Preferences", onDismiss, model) {
         Text("Theme", Modifier.padding(top = 8.dp), fontWeight = FontWeight.Bold)
-        for ((value, label) in listOf("system" to "Same as the phone", "light" to "Light", "dark" to "Dark")) {
+        for ((value, label) in Themes.map { it.id to it.name }) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(model.theme == value, role = Role.RadioButton) { model.chooseTheme(value) }, verticalAlignment = Alignment.CenterVertically) { RadioButton(model.theme == value, null, Modifier.padding(8.dp)); Text(label) }
         }
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(model.notifications, role = Role.Checkbox) { model.chooseNotifications(!model.notifications) }, verticalAlignment = Alignment.CenterVertically) {

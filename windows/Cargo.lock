@@ -4863,6 +4863,7 @@ dependencies = [
  "livekit",
  "mime_guess",
  "notify-rust",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",

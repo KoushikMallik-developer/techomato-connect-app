@@ -214,10 +214,10 @@ impl Stage {
         }
         if t.speaking { p.rect_stroke(rect, 12.0, egui::Stroke::new(3.0, pal.primary), egui::StrokeKind::Inside); }
         let label = if t.muted { format!("{} · muted", t.name) } else { t.name.clone() };
-        let galley = p.layout_no_wrap(label, egui::FontId::proportional(13.0), Color32::WHITE);
+        let galley = p.layout_no_wrap(label, egui::FontId::proportional(13.0), pal.on);
         let tag = Rect::from_min_size(pos2(rect.left() + 8.0, rect.bottom() - 8.0 - galley.size().y - 4.0), galley.size() + vec2(16.0, 4.0));
         p.rect_filled(tag, 4.0, pal.chrome.gamma_multiply(0.8));
-        p.galley(tag.min + vec2(8.0, 2.0), galley, Color32::WHITE);
+        p.galley(tag.min + vec2(8.0, 2.0), galley, pal.on);
         r
     }
 }

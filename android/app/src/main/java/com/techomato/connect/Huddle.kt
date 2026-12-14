@@ -130,7 +130,7 @@ private fun TileView(model: ConnectModel, t: Tile, big: Boolean, modifier: Modif
         if (t.track != null) VideoView(model, t.track, fit = t.screen || big, Modifier.fillMaxSize())
         else Avatar(t.name, if (big) 96.dp else 44.dp)
         Text(
-            if (t.muted) "${t.name} · muted" else t.name, color = Color.White, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            if (t.muted) "${t.name} · muted" else t.name, color = pal.on, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             modifier = Modifier.align(Alignment.BottomStart).padding(8.dp).background(pal.chrome.copy(alpha = 0.8f), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
         )
     }
@@ -168,7 +168,7 @@ internal fun HuddleStage(model: ConnectModel) {
                 if (!max) Row(Modifier.align(Alignment.TopEnd).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (all.size > 1) StageButton("Show everyone") { model.stagePick = "grid" }
                     Box(Modifier.size(48.dp).background(LocalPal.current.chrome.copy(alpha = 0.8f), RoundedCornerShape(8.dp)).tap(if (max) "Exit full screen" else "Full screen") { model.maximized = !max }, contentAlignment = Alignment.Center) {
-                        Ic(R.drawable.ic_expand, Color.White, 20.dp)
+                        Ic(R.drawable.ic_expand, LocalPal.current.on, 20.dp)
                     }
                 }
             }
@@ -203,7 +203,7 @@ private fun LeaveButton(model: ConnectModel) =
 
 @Composable
 private fun StageButton(label: String, onClick: () -> Unit) =
-    Text(label, color = Color.White, style = MaterialTheme.typography.labelLarge,
+    Text(label, color = LocalPal.current.on, style = MaterialTheme.typography.labelLarge,
         modifier = Modifier.height(48.dp).background(LocalPal.current.chrome.copy(alpha = 0.8f), RoundedCornerShape(8.dp)).tap(onClick = onClick).padding(horizontal = 12.dp, vertical = 14.dp))
 
 /** Someone is calling me in a direct message. */
