@@ -7,7 +7,7 @@ export const RELEASES_PAGE = `https://github.com/${REPO}/releases/latest`;
 export type Asset = { name: string; browser_download_url: string; size: number };
 export type Latest = { version: string; windows?: Asset; android?: Asset };
 
-/** The release's files are named techomato-connect_<version>.exe / .apk, so they are found by extension, not by a fixed name. */
+/** The release's files are named techomato-connect_<version>_windows-x64-setup.exe / .msi / _android.apk, so they are found by extension, not by a fixed name. */
 export function pickAssets(release: { tag_name: string; assets?: Asset[] }): Latest {
   const assets = release.assets ?? [];
   return {

@@ -1,6 +1,6 @@
 import { useId, useState, type KeyboardEvent } from "react";
 import { api } from "../api";
-import { conversationLabel, type Conversation, type State } from "../state";
+import { conversationLabel, dotOf, type Conversation, type State } from "../state";
 import Dialog from "./Dialog";
 import Icon, { Avatar } from "./Icon";
 
@@ -49,7 +49,7 @@ export default function QuickSwitcher({ state, onOpen, onClose }: { state: State
             <li key={i.key} id={`${listId}${i.key}`} role="option" aria-selected={n === sel} onClick={() => void choose(i)} onMouseMove={() => setAt(n)}>
               {c?.kind === "channel" ? <Icon name={c.isPrivate ? "lock" : "hash"} size={16} /> : (
                 <span className="who"><Avatar id={person ?? state.me.id} name={i.label} size={20} />
-                  <span className={`dot ${state.presence.get(person ?? state.me.id) ?? "offline"}`} aria-hidden="true" /></span>
+                  <span className={`dot ${dotOf(state, person ?? state.me.id)}`} aria-hidden="true" /></span>
               )}
               <span className="name">{c?.kind === "channel" ? <><span className="sr-only">#</span>{c.name}</> : i.label}</span>
               {!c && <span className="muted hint">Direct message</span>}

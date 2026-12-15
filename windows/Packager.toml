@@ -1,0 +1,8 @@
+# Settings for the .msi (cargo packager --formats wix). The installer .exe comes from installer.iss.
+product-name = "Techomato Connect"
+identifier = "com.techomato.connect"
+publisher = "Techomato"
+out-dir = "target/packager"
+binaries-dir = "target/release"
+binaries = [{ path = "techomato-connect.exe", main = true }]
+icons = ["assets/logo.ico"]

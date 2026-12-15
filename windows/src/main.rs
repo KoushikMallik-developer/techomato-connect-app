@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod api;
+mod background;
 mod huddle;
 mod library;
 mod panels;
@@ -7,6 +8,7 @@ mod slack;
 mod stage;
 use slack::Lead;
 mod text;
+mod update;
 mod theme;
 
 use api::{Api, Bookmark, Group, Section, Conversation, FileRef, Live, Message, User, SIGNED_OUT};
@@ -31,6 +33,12 @@ enum Event {
     SavedAll(Vec<Message>),
     SavedOne(i64, bool),
     Replies(i64, Vec<Message>),
+    Me(User), // my own settings changed (away, pause)
+    MoreFiles(Vec<api::FileRow>), // the next page of the Files list
+    ConvFiles(i64, Vec<api::FileRow>), // the files of one conversation, for its Details
+    Presence(i64, String),
+    Photo(i64, Option<egui::ColorImage>),
+    Unread(Conversation), // a conversation marked unread from a message
     Done, // an action went through; the live connection brings the change itself
     Live(Message),
     Reconnected,
@@ -57,6 +65,9 @@ enum Event {
     GroupsStale,
     Reminder(Message),
     Notice(String),
+    Tray(background::Cmd), // from the tray icon, or from a second copy of the app being started
+    Updates(Result<Option<update::Found>, String>, bool), // the answer of a check; true when the person asked for it
+    Installed(Result<(), String>),
     Huddles(Vec<api::HuddleInfo>),
     HuddleUpdated(i64, Vec<i64>),
     HuddleRing(i64, i64),
@@ -78,6 +89,12 @@ enum Act {
     LoadImage(i64),
     Download(FileRef),
     Remind(i64),
+    Profile(i64),
+    MarkUnread(i64, i64), // conversation, first message to leave unread
+    CopyLink(Message),
+    Forward(Message),
+    LoadPreview(i64),
+    RemovePreview(i64),
 }
 
 /// A picture attachment being fetched or on screen.
@@ -107,7 +124,12 @@ fn pings_for_huddle(kind: &str, mine: bool, muted: bool, notify: &str, focused: 
 
 struct Session {
     api: Api,
+    update: update::Status,
+    next_update_check: Instant, // checked at sign-in, then daily
     me: User,
+    users: HashMap<i64, User>, // everyone, for photos, profile cards and the People list
+    presence: HashMap<i64, String>, // "online", "away" or "offline"
+    photo_ver: HashMap<i64, String>, // the photo version already fetched (or being fetched) for each person
     conversations: Vec<Conversation>,
     people: HashMap<i64, String>,
     open: Option<i64>,
@@ -146,6 +168,7 @@ struct Session {
     ringing: Option<(i64, i64, Instant)>, // (conversation, caller, since): someone is calling me
     rail: u8, // 0 Home, 1 DMs: what the sidebar lists
     only_unread: bool, // "All unreads" is on
+    view: Option<usize>, // a list (Activity, Later, Threads …, as a `Lists` tab) shown in the middle in place of a conversation
     closed: HashSet<String>, // the sidebar headings I folded away
 }
 
@@ -167,6 +190,12 @@ const RING: Duration = Duration::from_secs(30);
 const BEAT: Duration = Duration::from_secs(15);
 
 struct App {
+    tray: Option<tray_icon::TrayIcon>,
+    hidden: bool, // the window is tucked away in the tray (off-screen, no taskbar button)
+    tucked: bool, // what the window currently is, so the change is made once
+    home: Option<egui::Pos2>, // where the window was before it went to the tray
+    told_tray: bool, // said once that closing keeps the app running
+    restore: Option<(String, String)>, // a remembered sign-in to use at the first frame
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
     server: String,
@@ -186,17 +215,22 @@ struct App {
 const DEFAULT_SERVER: &str = "https://connect-api.techomato.com";
 
 impl App {
-    fn new() -> Self {
+    fn new(restore: Option<(String, String)>, hidden: bool) -> Self {
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
-            tx, rx, server: DEFAULT_SERVER.into(),
-            email: String::new(), password: String::new(), busy: false, show_password: false, title: String::new(), bar: None, notice: String::new(), focus_email: true, error: String::new(), session: None, auto_sign_in: false,
+            tray: None, hidden, tucked: false, home: None, told_tray: false, busy: restore.is_some(), restore, tx, rx, server: DEFAULT_SERVER.into(),
+            email: String::new(), password: String::new(), show_password: false, title: String::new(), bar: None, notice: String::new(), focus_email: true, error: String::new(), session: None, auto_sign_in: false,
         };
         #[cfg(debug_assertions)]
         if let Ok(server) = std::env::var("CONNECT_SERVER") { app.server = server } // for testing against a local server; release builds ignore it
         #[cfg(debug_assertions)]
         if let (Ok(email), Ok(password)) = (std::env::var("CONNECT_EMAIL"), std::env::var("CONNECT_PASSWORD")) { app.email = email; app.password = password; app.auto_sign_in = true }
         app
+    }
+
+    fn show(&mut self, ctx: &egui::Context) {
+        self.hidden = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
     }
 
     /// Runs `job` off the UI thread and wakes the UI with its event.
@@ -211,6 +245,8 @@ impl App {
             s.divider = s.conversations.iter().find(|c| c.id == id && c.unread > 0).map(|c| c.last_read_id.unwrap_or(0));
         }
         s.open = Some(id);
+        s.view = None;
+        if matches!(s.dialog, Some(Dialog::Search { .. })) { s.dialog = None }
         for c in s.conversations.iter_mut().filter(|c| c.id == id) { c.unread = 0 }
         self.error.clear();
         let api = s.api.clone();
@@ -255,6 +291,8 @@ impl App {
                 loaded: true,
                 saved: api.get("/saved")?, reminders: api.get("/reminders")?, scheduled: api.get("/scheduled")?,
                 threads: api.get("/threads")?, mentions: api.get("/mentions")?,
+                files: { let f: Vec<api::FileRow> = api.get("/files")?; f },
+                more_files: false,
             }))();
             match l { Ok(l) => Event::Lists(l), Err(e) => Event::Failed(e) }
         });
@@ -289,6 +327,7 @@ impl App {
             Go::Join(id) => self.spawn(ctx, move || opened(api.post(&format!("/channels/{id}/join"), None))),
             Go::Leave(id) => self.spawn(ctx, move || match api.act("POST", &format!("/channels/{id}/leave"), None) { Ok(()) => Event::Left(id), Err(e) => Event::Failed(e) }),
             Go::Archive(id) => self.spawn(ctx, move || done(api.act("POST", &format!("/channels/{id}/archive"), None))),
+            Go::NewDm => if let Some(s) = self.session.as_mut() { s.dialog = Some(Dialog::NewDm { picked: HashSet::new(), filter: String::new() }) },
             Go::AddPeople(id, ids) => self.spawn(ctx, move || done(api.act("POST", &format!("/channels/{id}/members"), Some(serde_json::json!({ "userIds": ids }))))),
             Go::Prefs(id, body) => {
                 for c in s.conversations.iter_mut().filter(|c| c.id == id) { // show it now; the server's answer follows
@@ -331,9 +370,21 @@ impl App {
                     Err(e) => Event::Failed(e),
                 });
             }
-            Go::SaveProfile { name, title, status, emoji } => self.spawn(ctx, move || match api.act("PATCH", "/me", Some(serde_json::json!({
-                "displayName": name, "title": title, "statusText": status, "statusEmoji": if emoji.is_empty() { serde_json::Value::Null } else { emoji.into() },
-            }))) { Ok(()) => Event::Reload, Err(e) => Event::Failed(e) }),
+            Go::SaveProfile { name, title, status, emoji, expires, keep_expiry } => {
+                let ends = if keep_expiry { s.me.status_expires_at.clone() } else { expires }; // saving other fields never makes a status permanent
+                self.spawn(ctx, move || match api.patch_me(serde_json::json!({
+                    "displayName": name, "title": title, "statusText": status, "statusEmoji": if emoji.is_empty() { serde_json::Value::Null } else { emoji.into() }, "statusExpiresAt": ends,
+                })) { Ok(u) => Event::Me(u), Err(e) => Event::Failed(e) })
+            }
+            Go::Profile(id) => s.dialog = Some(Dialog::Card(id)),
+            Go::EditProfile => {
+                let m = &s.me;
+                s.dialog = Some(Dialog::Profile { name: m.display_name.clone(), title: m.title.clone().unwrap_or_default(), status: m.status_text.clone().unwrap_or_default(), emoji: m.status_emoji.clone().unwrap_or_default(),
+                    clear: if m.status_expires_at.is_some() { "keep".into() } else { "Don't clear".into() } });
+            }
+            Go::MoreFiles(before) => self.spawn(ctx, move || match api.get::<Vec<api::FileRow>>(&format!("/files?before={before}")) { Ok(f) => Event::MoreFiles(f), Err(e) => Event::Failed(e) }),
+            Go::ConvFiles(id) => self.spawn(ctx, move || match api.get::<Vec<api::FileRow>>(&format!("/conversations/{id}/files")) { Ok(f) => Event::ConvFiles(id, f), Err(e) => Event::Failed(e) }),
+            Go::SaveFile(f) => self.spawn(ctx, move || Event::Saved(save_download(&api, &f))),
             Go::PickAvatar => self.spawn(ctx, move || {
                 let Some(path) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp"]).pick_file() else { return Event::Notice(String::new()) };
                 match (|| {
@@ -344,6 +395,26 @@ impl App {
                 })() { Ok(()) => Event::Notice("Picture updated".into()), Err(e) => Event::Failed(e) }
             }),
             Go::RemoveAvatar => self.spawn(ctx, move || match api.act("DELETE", "/me/avatar", None) { Ok(()) => Event::Notice("Picture removed".into()), Err(e) => Event::Failed(e) }),
+            Go::Ask(later) => s.dialog = Some(Dialog::When(later)),
+            Go::Reschedule(id, at) => self.spawn(ctx, move || match api.act("PATCH", &format!("/scheduled/{id}"), Some(serde_json::json!({ "sendAt": at }))) { Ok(()) => Event::Notice("Rescheduled".into()), Err(e) => Event::Failed(e) }),
+            Go::Pause(until) => self.spawn(ctx, move || match api.patch_me(serde_json::json!({ "pausedUntil": until })) { Ok(u) => Event::Me(u), Err(e) => Event::Failed(e) }),
+            Go::CheckUpdate(manual) => {
+                if let Some(s) = self.session.as_mut() { s.update = update::Status::Checking }
+                self.spawn(ctx, move || Event::Updates(update::check(), manual))
+            }
+            Go::InstallUpdate(url) => {
+                if let Some(s) = self.session.as_mut() { s.update = update::Status::Installing }
+                self.spawn(ctx, move || Event::Installed(update::install(&url)))
+            }
+            Go::Away(away) => self.spawn(ctx, move || match api.patch_me(serde_json::json!({ "awayManual": away })) { Ok(u) => Event::Me(u), Err(e) => Event::Failed(e) }),
+            Go::SetPreviews(on) => { s.prefs.previews = on; s.prefs.save() }
+            Go::Forward { message, to, note } => {
+                let place = s.conversations.iter().find(|c| c.id == message.conversation_id).map(|c| panels::conv_name(c, s.me.id, &s.people));
+                let who = s.people.get(&message.user_id).cloned().unwrap_or_else(|| "Someone".into());
+                let body = forward_text(&note, &message, &who, place.as_deref(), web_link(&api.base, &message).as_deref());
+                let name = s.conversations.iter().find(|c| c.id == to).map(|c| panels::conv_name(c, s.me.id, &s.people)).unwrap_or_default();
+                self.spawn(ctx, move || match api.send(to, &body, None, &[]) { Ok(_) => Event::Notice(format!("Forwarded to {name}")), Err(e) => Event::Failed(e) });
+            }
             Go::SetTheme(t) => { s.prefs.theme = t; s.prefs.save(); s.prefs.apply(ctx) }
             Go::SetNotify(on) => { s.prefs.notify = on; s.prefs.save() }
             Go::LoadGroups => self.load_groups(ctx),
@@ -364,6 +435,7 @@ impl App {
                 self.spawn(ctx, move || Event::HuddleToken(id, api.huddle_join(id)));
             }
             Go::SignOut => {
+                background::forget();
                 let api = s.api.clone();
                 self.session = None;
                 self.password.clear();
@@ -430,6 +502,22 @@ impl App {
             }
             Act::Copy(text) => ctx.copy_text(text),
             Act::Remind(id) => s.dialog = Some(Dialog::When(Later::Remind(id))),
+            Act::Profile(id) => s.dialog = Some(Dialog::Card(id)),
+            Act::CopyLink(m) => match web_link(&s.api.base, &m) {
+                Some(link) => { ctx.copy_text(link); self.notice = "Link copied".into() }
+                None => self.error = "This server's web address is not known, so there is no link to copy".into(),
+            },
+            Act::Forward(m) => s.dialog = Some(Dialog::Forward { message: m, filter: String::new(), to: None, note: String::new() }),
+            Act::LoadPreview(id) => {
+                if s.images.contains_key(&-id) { return }
+                s.images.insert(-id, Img::Loading); // previews are kept under a negative key so they never clash with file ids
+                self.spawn(ctx, move || Event::Image(-id, api.preview_image(id).ok().and_then(|bytes| {
+                    let img = image::load_from_memory(&bytes).ok()?.thumbnail(720, 400).to_rgba8();
+                    Some(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))
+                })));
+            }
+            Act::RemovePreview(id) => self.spawn(ctx, move || match api.remove_preview(id) { Ok(m) => Event::Changed(m), Err(e) => Event::Failed(e) }),
+            Act::MarkUnread(conversation, id) => self.spawn(ctx, move || match api.mark_unread(conversation, id) { Ok(c) => Event::Unread(c), Err(e) => Event::Failed(e) }),
             Act::LoadImage(id) => {
                 if s.images.contains_key(&id) { return }
                 s.images.insert(id, Img::Loading);
@@ -454,6 +542,21 @@ impl App {
         });
     }
 
+    /// Fetches the photo of everyone whose photo is new or changed since last time.
+    fn fetch_photos(&mut self, ctx: &egui::Context) {
+        let Some(s) = self.session.as_mut() else { return };
+        let wanted: Vec<(i64, String)> = s.users.values().filter_map(|u| u.avatar.clone().map(|v| (u.id, v))).filter(|(id, v)| s.photo_ver.get(id) != Some(v)).collect();
+        let api = s.api.clone();
+        for (id, v) in &wanted { s.photo_ver.insert(*id, v.clone()); }
+        for (id, v) in wanted {
+            let api = api.clone();
+            self.spawn(ctx, move || Event::Photo(id, api.avatar_image(id, &v).ok().and_then(|bytes| {
+                let img = image::load_from_memory(&bytes).ok()?.thumbnail(256, 256).to_rgba8();
+                Some(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))
+            })));
+        }
+    }
+
     fn mark_read(api: &Api, id: i64, last: i64) {
         let api = api.clone();
         thread::spawn(move || { let _ = api.mark_read(id, last); });
@@ -461,9 +564,10 @@ impl App {
 
     fn handle(&mut self, ctx: &egui::Context, event: Event) {
         match event {
-            Event::SignedIn(Err(e)) => { self.busy = false; self.error = e }
+            Event::SignedIn(Err(e)) => { self.busy = false; self.error = e; self.show(ctx) } // nothing to keep running for: show the sign-in page
             Event::SignedIn(Ok((api, me))) => {
                 self.busy = false;
+                background::remember(&self.server, api.token());
                 self.password.clear();
                 let (tx, ctx2, live) = (self.tx.clone(), ctx.clone(), api.clone());
                 let (sock_tx, sock_rx) = mpsc::channel::<String>();
@@ -482,6 +586,7 @@ impl App {
                             Live::Pinned { conversation, message, added } => Event::Pinned { conversation, message, added },
                             Live::Typing { conversation, user } => Event::Typing { conversation, user },
                             Live::Refresh => Event::Reload,
+                            Live::Presence { user, status } => Event::Presence(user, status),
                             Live::Sections => Event::SectionsStale,
                             Live::Scheduled => Event::ListsStale,
                             Live::Groups => Event::GroupsStale,
@@ -504,7 +609,7 @@ impl App {
                 });
                 self.session = Some(Session {
                     api: api.clone(), me, conversations: vec![], people: HashMap::new(),
-                    open: None, messages: HashMap::new(), attach: HashMap::new(), uploading: HashSet::new(), typing: HashMap::new(), typed_at: None, socket: sock_tx, images: HashMap::new(), thread: None, replies: vec![], thread_draft: String::new(), editing: None, edit_text: String::new(), deleting: None, pinned: HashMap::new(), saved: HashSet::new(), older: HashMap::new(), divider: None, drafts: HashMap::new(), online: true, reloading: false, reload_again: false, dialog: None, details: false, topic_edit: (0, String::new()), bookmarks: HashMap::new(), pin_msgs: HashMap::new(), lists: Lists::default(), sections: vec![], groups: None, prefs: theme::Prefs::load(), huddles: HashMap::new(), call: None, ringing: None, rail: 0, only_unread: false, closed: HashSet::new(),
+                    update: update::Status::Idle, next_update_check: Instant::now(), users: HashMap::new(), presence: HashMap::new(), photo_ver: HashMap::new(), open: None, messages: HashMap::new(), attach: HashMap::new(), uploading: HashSet::new(), typing: HashMap::new(), typed_at: None, socket: sock_tx, images: HashMap::new(), thread: None, replies: vec![], thread_draft: String::new(), editing: None, edit_text: String::new(), deleting: None, pinned: HashMap::new(), saved: HashSet::new(), older: HashMap::new(), divider: None, drafts: HashMap::new(), online: true, reloading: false, reload_again: false, dialog: None, details: false, topic_edit: (0, String::new()), bookmarks: HashMap::new(), pin_msgs: HashMap::new(), lists: Lists::default(), sections: vec![], groups: None, prefs: theme::Prefs::load(), huddles: HashMap::new(), call: None, ringing: None, rail: 0, only_unread: false, view: None, closed: HashSet::new(),
                 });
                 if let Some(s) = self.session.as_ref() { s.prefs.apply(ctx) }
                 let saved = api.clone();
@@ -527,8 +632,10 @@ impl App {
                 if let Some(s) = self.session.as_mut() {
                     s.conversations = conversations;
                     if let Some(me) = users.iter().find(|u| u.id == s.me.id) { s.me = me.clone() }
-                    s.people = users.into_iter().map(|u| (u.id, u.display_name)).collect();
+                    s.people = users.iter().map(|u| (u.id, u.display_name.clone())).collect();
+                    s.users = users.into_iter().map(|u| (u.id, u)).collect();
                 }
+                self.fetch_photos(ctx);
                 if let Some(id) = first { self.open(ctx, id) }
             }
             Event::History(id, m) => if let Some(s) = self.session.as_mut() {
@@ -607,8 +714,18 @@ impl App {
             Event::Bookmarks(id, list) => if let Some(s) = self.session.as_mut() { s.bookmarks.insert(id, list); },
             Event::BookmarksStale(id) => if self.session.as_ref().is_some_and(|s| s.open == Some(id)) { self.load_bookmarks(ctx, id) },
             Event::Reload => self.reload(ctx),
+            Event::Me(u) => { if let Some(s) = self.session.as_mut() { s.users.insert(u.id, u.clone()); s.me = u } self.fetch_photos(ctx) }
+            Event::ConvFiles(id, f) => ctx.data_mut(|d| { d.insert_temp(egui::Id::new(("conv_files", id)), f); }),
+            Event::MoreFiles(page) => if let Some(s) = self.session.as_mut() { s.lists.more_files = page.len() == 100; s.lists.files.extend(page) },
+            Event::Presence(user, status) => if let Some(s) = self.session.as_mut() { s.presence.insert(user, status); },
+            Event::Photo(user, img) => if let Some(img) = img { let tex = ctx.load_texture(format!("photo-{user}"), img, Default::default()); ctx.data_mut(|d| d.insert_temp(egui::Id::new(("photo", user)), tex)); },
+            Event::Unread(c) => if let Some(s) = self.session.as_mut() {
+                if s.open == Some(c.id) { s.divider = Some(c.last_read_id.unwrap_or(0)) }
+                if let Some(x) = s.conversations.iter_mut().find(|x| x.id == c.id) { x.unread = c.unread; x.last_read_id = c.last_read_id }
+                self.notice = "Marked unread".into();
+            },
             Event::Lists(l) => if let Some(s) = self.session.as_mut() { s.lists = l },
-            Event::ListsStale => if matches!(self.session.as_ref().and_then(|s| s.dialog.as_ref()), Some(Dialog::Lists { .. })) { self.load_lists(ctx) },
+            Event::ListsStale => if self.session.as_ref().is_some_and(|s| s.view.is_some()) { self.load_lists(ctx) },
             Event::Sections(list) => if let Some(s) = self.session.as_mut() { s.sections = list },
             Event::SectionsStale => self.load_sections(ctx),
             Event::Groups(list) => if let Some(s) = self.session.as_mut() { s.groups = Some(list) },
@@ -622,6 +739,15 @@ impl App {
                 self.handle(ctx, Event::ListsStale);
             }
             Event::Notice(n) => self.notice = n,
+            Event::Updates(found, manual) => if let Some(s) = self.session.as_mut() {
+                match found {
+                    Ok(Some(f)) => { s.update = update::Status::Available(f); if manual || s.dialog.is_none() { s.dialog = Some(Dialog::Update) } }
+                    Ok(None) => if manual { s.update = update::Status::UpToDate; s.dialog = Some(Dialog::Update) } else { s.update = update::Status::Idle },
+                    Err(e) => if manual { s.update = update::Status::Failed(e); s.dialog = Some(Dialog::Update) } else { s.update = update::Status::Idle }, // a quiet failure: it tries again tomorrow
+                }
+            },
+            Event::Installed(Ok(())) => std::process::exit(0), // the installer is running; it replaces this program and starts the new one
+            Event::Installed(Err(e)) => if let Some(s) = self.session.as_mut() { s.update = update::Status::Failed(e); s.dialog = Some(Dialog::Update) },
             Event::Huddles(list) => if let Some(s) = self.session.as_mut() { s.huddles = list.into_iter().map(|h| (h.conversation_id, h.user_ids)).collect() },
             Event::HuddleUpdated(conversation, users) => if let Some(s) = self.session.as_mut() {
                 if users.is_empty() || users.contains(&s.me.id) { if s.ringing.is_some_and(|r| r.0 == conversation) { s.ringing = None } } // answered, or the caller hung up
@@ -689,12 +815,17 @@ impl App {
                 s.reloading = false;
                 s.conversations = conversations;
                 if let Some(me) = users.iter().find(|u| u.id == s.me.id) { s.me = me.clone() }
-                s.people = users.into_iter().map(|u| (u.id, u.display_name)).collect();
+                s.people = users.iter().map(|u| (u.id, u.display_name.clone())).collect();
+                s.users = users.into_iter().map(|u| (u.id, u)).collect();
+                self.fetch_photos(ctx);
+                let Some(s) = self.session.as_mut() else { return };
                 if std::mem::take(&mut s.reload_again) { self.reload(ctx) }
             }
             Event::Reconnected => if let Some(id) = self.session.as_ref().and_then(|s| s.open) { self.open(ctx, id) },
             Event::Link(up) => if let Some(s) = self.session.as_mut() { s.online = up },
-            Event::SignedOut => { self.session = None; self.error = "Your session ended. Sign in again.".into() }
+            Event::Tray(background::Cmd::Show) => self.show(ctx),
+            Event::Tray(background::Cmd::Quit) => { self.tray = None; std::process::exit(0) }
+            Event::SignedOut => { background::forget(); self.session = None; self.error = "Your session ended. Sign in again.".into() }
             Event::SendFailed(id, body, files, e) => {
                 self.error = e;
                 if let Some(s) = self.session.as_mut() {
@@ -732,6 +863,8 @@ impl App {
         let pal = theme::pal(ui.visuals().dark_mode);
         let mut go = std::mem::take(&mut self.auto_sign_in);
         let wide = ui.available_width() >= 820.0;
+        let bar = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(ui.max_rect().width(), 32.0)); // no native title bar: this strip moves the window
+        slack::drag_window(ui, bar, "signin-drag");
         if wide {
             egui::Panel::left("brand").exact_size(ui.available_width() / 2.0).resizable(false).frame(egui::Frame::new().fill(pal.chrome).inner_margin(egui::Margin::symmetric(72, 0))).show_inside(ui, |ui| {
                 let white = |a: u8| pal.ink(a);
@@ -825,21 +958,31 @@ impl App {
         let Some(s) = self.session.as_mut() else { return };
         let name_of = |c: &Conversation, s: &Session| panels::conv_name(c, s.me.id, &s.people);
         let mut gos: Vec<Go> = vec![];
+        // shortcut: an idle window only wakes on input, so the daily check runs at the first repaint after the day is up
+        if Instant::now() >= s.next_update_check { s.next_update_check = Instant::now() + Duration::from_secs(86_400); gos.push(Go::CheckUpdate(false)) }
         let mut later: Option<Dialog> = None;
         let pal = theme::pal(ctx.global_style().visuals.dark_mode);
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Slash)) { s.dialog = Some(Dialog::Shortcuts) }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::K)) { s.dialog = Some(Dialog::Switcher { query: String::new() }) }
         let jump = ctx.input(|i| match (i.modifiers.alt, i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::ArrowUp)) {
             (true, true, _) => 1, (true, _, true) => -1, _ => 0,
         });
-        if jump != 0 { // Alt+Down / Alt+Up: next or previous conversation, in the order the sidebar shows them
-            let ids: Vec<i64> = panels::blocks(&s.conversations, &s.sections).iter().flat_map(|(_, v)| v.iter().map(|&i| s.conversations[i].id)).collect();
+        if jump != 0 { // Alt+Down / Alt+Up: next or previous conversation, in the order the sidebar shows them; with Shift, only the unread ones
+            let only_unread = ctx.input(|i| i.modifiers.shift);
+            let ids: Vec<i64> = panels::blocks(&s.conversations, &s.sections).iter().flat_map(|(_, v)| v.iter().map(|&i| &s.conversations[i]))
+                .filter(|c| !only_unread || c.unread > 0 || s.open == Some(c.id)).map(|c| c.id).collect();
             pick = text::step(&ids, s.open, jump);
+        }
+        if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::A)) { s.only_unread = !s.only_unread; s.view = None }
+        if s.dialog.is_none() && ctx.memory(|m| m.focused().is_none()) && ctx.input(|i| !i.modifiers.any() && i.key_pressed(egui::Key::Slash)) { // "/" searches, unless someone is typing
+            s.dialog = Some(Dialog::Search { query: String::new(), results: None, waiting: false })
         }
         let unread_all: i64 = s.conversations.iter().filter(|c| !c.muted).map(|c| c.unread).sum();
         let unread_dms: i64 = s.conversations.iter().filter(|c| !c.muted && c.kind != "channel").map(|c| c.unread).sum();
         let white = |a: u8| pal.ink(a);
         egui::Panel::top("topbar").exact_size(40.0).resizable(false).frame(egui::Frame::new().fill(pal.chrome)).show(ui, |ui| {
             let rect = ui.max_rect();
+            slack::drag_window(ui, rect, "topbar-drag");
             ui.horizontal_centered(|ui| {
                 ui.add_space(14.0);
                 slack::logo(ui, 26.0);
@@ -855,30 +998,36 @@ impl App {
                 ui.painter().text(pill.left_center() + egui::vec2(32.0, 0.0), egui::Align2::LEFT_CENTER, "Search Techomato", egui::FontId::proportional(14.0), white(225));
                 if hit.on_hover_cursor(egui::CursorIcon::Text).clicked() { s.dialog = Some(Dialog::Search { query: String::new(), results: None, waiting: false }) }
             }
+            slack::title_buttons(ui, rect, pal.on);
         });
         egui::Panel::left("rail").exact_size(68.0).resizable(false).frame(egui::Frame::new().fill(pal.chrome).inner_margin(egui::Margin::symmetric(0, 6))).show(ui, |ui| {
-            if slack::rail_item(ui, "home", "Home", s.rail == 0, 0, &pal).clicked() { s.rail = 0; s.only_unread = false }
-            if slack::rail_item(ui, "message", "DMs", s.rail == 1, unread_dms, &pal).clicked() { s.rail = 1; s.only_unread = false }
-            if slack::rail_item(ui, "bell", "Activity", false, 0, &pal).clicked() { s.lists.loaded = false; s.dialog = Some(Dialog::Lists { tab: 4 }); gos.push(Go::LoadLists) }
-            if slack::rail_item(ui, "bookmark", "Later", false, 0, &pal).clicked() { s.lists.loaded = false; s.dialog = Some(Dialog::Lists { tab: 0 }); gos.push(Go::LoadLists) }
+            if slack::rail_item(ui, "home", "Home", s.rail == 0 && s.view.is_none(), 0, &pal).clicked() { s.rail = 0; s.only_unread = false; s.view = None }
+            if slack::rail_item(ui, "message", "DMs", s.view == Some(7), unread_dms, &pal).clicked() { s.only_unread = false; s.view = Some(7) }
+            if slack::rail_item(ui, "bell", "Activity", s.view == Some(4), 0, &pal).clicked() { s.lists.loaded = false; s.view = Some(4); gos.push(Go::LoadLists) }
+            if slack::rail_item(ui, "bookmark", "Later", matches!(s.view, Some(0 | 1)), 0, &pal).clicked() { s.lists.loaded = false; s.view = Some(0); gos.push(Go::LoadLists) }
             let more = slack::rail_item(ui, "dots", "More", false, 0, &pal);
             egui::Popup::menu(&more).show(|ui| {
-                if ui.button("Saved items and activity").clicked() { s.lists.loaded = false; s.dialog = Some(Dialog::Lists { tab: 0 }); gos.push(Go::LoadLists); ui.close() }
+                if ui.button("Files").clicked() { s.lists.loaded = false; s.view = Some(5); gos.push(Go::LoadLists); ui.close() }
+                if ui.button("People").clicked() { s.dialog = Some(Dialog::People { filter: String::new() }); ui.close() }
                 if ui.button("User groups").clicked() { s.groups = None; s.dialog = Some(Dialog::Groups { handle: String::new(), name: String::new() }); gos.push(Go::LoadGroups); ui.close() }
                 if ui.button("Sidebar sections").clicked() { s.dialog = Some(Dialog::Sections { new: String::new(), edits: HashMap::new() }); ui.close() }
                 if ui.button("Browse channels").clicked() { s.dialog = Some(Dialog::Browse { list: None, filter: String::new() }); gos.push(Go::LoadBrowse); ui.close() }
             });
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                 ui.add_space(8.0);
-                let me = slack::avatar(ui, &s.me.display_name, 36.0, Some(true), pal.chrome).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let me = slack::avatar_of(ui, Some(s.me.id), &s.me.display_name, 36.0, Some(library::dot_of(s, s.me.id)), pal.chrome).on_hover_cursor(egui::CursorIcon::PointingHand);
                 egui::Popup::menu(&me).show(|ui| {
                     ui.label(slack::bold(&s.me.display_name, 15.0));
-                    if ui.button("Your profile").clicked() {
-                        let m = &s.me;
-                        s.dialog = Some(Dialog::Profile { name: m.display_name.clone(), title: m.title.clone().unwrap_or_default(), status: m.status_text.clone().unwrap_or_default(), emoji: m.status_emoji.clone().unwrap_or_default() });
-                        ui.close()
-                    }
+                    if ui.button("Profile").clicked() { s.dialog = Some(Dialog::Card(s.me.id)); ui.close() }
+                    if ui.button(if s.me.away_manual { "Set yourself as active" } else { "Set yourself as away" }).clicked() { gos.push(Go::Away(!s.me.away_manual)); ui.close() }
+                    let paused = s.me.paused_until.as_deref().and_then(text::local).filter(|t| *t > chrono::Local::now());
+                    if let Some(t) = paused {
+                        if ui.button(format!("Resume notifications (paused until {})", t.format(&format!("%a %-d %b, {}", text::hm())))).clicked() { gos.push(Go::Pause(None)); ui.close() }
+                    } else if ui.button("Pause notifications").clicked() { s.dialog = Some(Dialog::When(Later::Pause)); ui.close() }
+                    ui.separator();
                     if ui.button("Preferences").clicked() { s.dialog = Some(Dialog::Preferences); ui.close() }
+                    if ui.button("Keyboard shortcuts").clicked() { s.dialog = Some(Dialog::Shortcuts); ui.close() }
+                    if ui.button("Check for updates").clicked() { gos.push(Go::CheckUpdate(true)); s.dialog = Some(Dialog::Update); ui.close() }
                     ui.separator();
                     if ui.button("Sign out").clicked() { gos.push(Go::SignOut); ui.close() }
                 });
@@ -888,8 +1037,8 @@ impl App {
             if slack::new_message(ui, &pal) { s.dialog = Some(Dialog::NewDm { picked: HashSet::new(), filter: String::new() }) }
             ui.add_space(6.0);
             if slack::side_row(ui, Lead::Icon("inbox"), "All unreads", s.only_unread || unread_all > 0, s.only_unread, 0, &pal).clicked() { s.only_unread = !s.only_unread; s.rail = 0 }
-            if slack::side_row(ui, Lead::Icon("threads"), "Threads", false, false, 0, &pal).clicked() { s.lists.loaded = false; s.dialog = Some(Dialog::Lists { tab: 3 }); gos.push(Go::LoadLists) }
-            if slack::side_row(ui, Lead::Icon("send"), "Drafts & sent", false, false, 0, &pal).clicked() { s.lists.loaded = false; s.dialog = Some(Dialog::Lists { tab: 2 }); gos.push(Go::LoadLists) }
+            if slack::side_row(ui, Lead::Icon("threads"), "Threads", false, s.view == Some(3), 0, &pal).clicked() { s.lists.loaded = false; s.view = Some(3); gos.push(Go::LoadLists) }
+            if slack::side_row(ui, Lead::Icon("send"), "Drafts & sent", false, matches!(s.view, Some(2 | 6)), 0, &pal).clicked() { s.lists.loaded = false; s.view = Some(6); gos.push(Go::LoadLists) }
             if slack::side_row(ui, Lead::Icon("people"), "People groups", false, false, 0, &pal).clicked() { s.groups = None; s.dialog = Some(Dialog::Groups { handle: String::new(), name: String::new() }); gos.push(Go::LoadGroups) }
             ui.add_space(6.0);
             egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
@@ -904,29 +1053,66 @@ impl App {
                             let unread = c.unread > 0 && !c.muted;
                             let full = name_of(c, s);
                             let plain = full.strip_prefix("# ").unwrap_or(&full).to_string();
-                            let lead = if c.kind == "channel" { Lead::Icon(if c.is_private { "lock" } else { "hash" }) } else { Lead::Person(&plain, None) };
-                            if slack::side_row(ui, lead, &plain, unread, s.open == Some(c.id), if c.muted { 0 } else { c.unread }, &pal).clicked() { pick = Some(c.id) }
+                            let lead = if c.kind == "channel" { Lead::Icon(if c.is_private { "lock" } else { "hash" }) } else { Lead::Person(&plain, (c.kind == "dm").then(|| library::dot_of(s, c.member_ids.iter().copied().find(|&i| i != s.me.id).unwrap_or(s.me.id))), (c.kind == "dm").then(|| c.member_ids.iter().copied().find(|&i| i != s.me.id).unwrap_or(s.me.id)) ) };
+                            if slack::side_row(ui, lead, &plain, unread, s.open == Some(c.id) && s.view.is_none(), if c.muted { 0 } else { c.unread }, &pal).clicked() { pick = Some(c.id) }
                         }
                         if !s.only_unread {
                             if is_dm {
                                 if slack::side_row(ui, Lead::Icon("plus"), "Message a coworker", false, false, 0, &pal).clicked() { s.dialog = Some(Dialog::NewDm { picked: HashSet::new(), filter: String::new() }) }
                             } else if heading == "Channels" && s.rail == 0 {
-                                if slack::side_row(ui, Lead::Icon("plus"), "Add channels", false, false, 0, &pal).clicked() { s.dialog = Some(Dialog::Browse { list: None, filter: String::new() }); gos.push(Go::LoadBrowse) }
+                                let add = slack::side_row(ui, Lead::Icon("plus"), "Add channels", false, false, 0, &pal);
+                                egui::Popup::menu(&add).show(|ui| {
+                                    if ui.button("Create a new channel").clicked() { s.dialog = Some(Dialog::NewChannel { name: String::new(), topic: String::new(), private: false }); ui.close() }
+                                    if ui.button("Browse channels").clicked() { s.dialog = Some(Dialog::Browse { list: None, filter: String::new() }); gos.push(Go::LoadBrowse); ui.close() }
+                                });
                             }
                         }
                         ui.add_space(6.0);
                     }
                 }
-                if s.rail == 0 && !s.only_unread && slack::side_row(ui, Lead::Icon("plus"), "Create a section", false, false, 0, &pal).clicked() { s.dialog = Some(Dialog::Sections { new: String::new(), edits: HashMap::new() }) }
+                if s.rail == 0 && !s.only_unread && slack::side_row(ui, Lead::Icon("plus"), "Create a section", false, false, 0, &pal).clicked() { s.dialog = Some(Dialog::NewSection { name: String::new() }) }
             });
         });
-        if s.thread.is_none() && s.details {
+        // testing only (debug builds): CONNECT_SHOW=details|details2|lists3|profile|card|people|prefs|shortcuts|groups|sections|newchannel opens that screen once, so it can be photographed
+        #[cfg(debug_assertions)]
+        if let Ok(what) = std::env::var("CONNECT_SHOW") {
+            let shown = egui::Id::new("shown");
+            if s.open.and_then(|id| s.messages.get(&id)).map_or(false, |l| !l.is_empty()) && !ui.data(|d| d.get_temp::<bool>(shown)).unwrap_or(false) {
+                ui.data_mut(|d| d.insert_temp(shown, true));
+                let n = what.chars().last().and_then(|c| c.to_digit(10)).unwrap_or(0) as usize;
+                match what.trim_end_matches(char::is_numeric) {
+                    "details" => { s.details = true; ui.data_mut(|d| { d.insert_temp(egui::Id::new("details_tab"), n); }) }
+                    "lists" => { s.lists.loaded = false; s.view = Some(n); gos.push(Go::LoadLists) }
+                    "profile" => gos.push(Go::EditProfile),
+                    "card" => s.dialog = Some(Dialog::Card(2)),
+                    "people" => s.dialog = Some(Dialog::People { filter: String::new() }),
+                    "prefs" => s.dialog = Some(Dialog::Preferences),
+                    "shortcuts" => s.dialog = Some(Dialog::Shortcuts),
+                    "update" => { s.update = update::Status::Available(update::Found { version: "9.9.9".into(), notes: "Faster start-up.\nFixes the thread panel.".into(), url: String::new() }); s.dialog = Some(Dialog::Update) }
+                    "groups" => { s.groups = None; s.dialog = Some(Dialog::Groups { handle: String::new(), name: String::new() }); gos.push(Go::LoadGroups) }
+                    "sections" => s.dialog = Some(Dialog::Sections { new: String::new(), edits: HashMap::new() }),
+                    "newsection" => s.dialog = Some(Dialog::NewSection { name: String::new() }),
+                    "search" => s.dialog = Some(Dialog::Search { query: "lunch".into(), results: None, waiting: false }),
+                    "newdm" => s.dialog = Some(Dialog::NewDm { picked: HashSet::new(), filter: String::new() }),
+                    "browse" => { s.dialog = Some(Dialog::Browse { list: None, filter: String::new() }); gos.push(Go::LoadBrowse) }
+                    "mycard" => s.dialog = Some(Dialog::Card(s.me.id)),
+                    "thread" => if let Some(m) = s.open.and_then(|id| s.messages.get(&id)).and_then(|l| l.iter().find(|m| m.reply_count > 0)).cloned() { acts.push(Act::Thread(m)) },
+                    "forward" => if let Some(m) = s.open.and_then(|id| s.messages.get(&id)).and_then(|l| l.last()).cloned() { s.dialog = Some(Dialog::Forward { message: m, filter: String::new(), to: None, note: String::new() }) },
+                    "remind" => if let Some(m) = s.open.and_then(|id| s.messages.get(&id)).and_then(|l| l.last()) { s.dialog = Some(Dialog::When(Later::Remind(m.id))) },
+                    "switcher" => s.dialog = Some(Dialog::Switcher { query: String::new() }),
+                    "newchannel" => s.dialog = Some(Dialog::NewChannel { name: String::new(), topic: String::new(), private: false }),
+                    _ => {}
+                }
+            }
+        }
+        if s.details {
             if let Some(c) = s.open.and_then(|id| s.conversations.iter().find(|c| c.id == id)).cloned() { gos.extend(panels::details(ui, s, &c)) }
         }
-        if let Some(parent) = s.thread.clone() {
+        if let Some(parent) = s.thread.clone().filter(|_| s.view.is_none()) {
             egui::Panel::right("thread").default_size(340.0).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(slack::black("Thread", 18.0));
+                    if let Some(c) = s.conversations.iter().find(|c| c.id == parent.conversation_id) { ui.colored_label(pal.muted, panels::conv_name(c, s.me.id, &s.people)); }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if slack::icon_button(ui, "close", 16.0, pal.muted, "Close thread").clicked() { close_thread = true } });
                 });
                 ui.separator();
@@ -934,7 +1120,7 @@ impl App {
                     ui.add_space(4.0);
                     let box_id = egui::Id::new("thread_reply");
                     let format = ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 0.0; slack::format_bar(ui, &pal) }).inner;
-                    let edit = ui.add(egui::TextEdit::multiline(&mut s.thread_draft).id(box_id).desired_rows(2).desired_width(f32::INFINITY).hint_text("Reply"));
+                    let edit = ui.add(egui::TextEdit::multiline(&mut s.thread_draft).id(box_id).desired_rows(2).desired_width(f32::INFINITY).hint_text("Message reply"));
                     slack::apply_format(ctx, box_id, &mut s.thread_draft, &format);
                     let enter = edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
                     let click = ui.add_enabled(!s.thread_draft.trim().is_empty(), theme::primary(ctx, "Reply")).clicked();
@@ -945,7 +1131,7 @@ impl App {
                     ui.add_space(4.0);
                 });
                 egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false; 2]).show(ui, |ui| {
-                    let view = View { me: s.me.id, people: &s.people, pinned: None, saved: &s.saved, images: &s.images };
+                    let view = View { previews: s.prefs.previews, me: s.me.id, people: &s.people, pinned: None, saved: &s.saved, images: &s.images };
                     let who = |m: &Message| s.people.get(&m.user_id).cloned().unwrap_or_else(|| "Someone".into());
                     let current = s.thread.as_ref().unwrap_or(&parent);
                     message_view(ui, current, &view, Some((&who(current), text::local(&current.created_at))), None, true, &mut acts);
@@ -1005,7 +1191,7 @@ impl App {
             }
         }
         let stage_rect = ui.available_rect_before_wrap(); // the whole conversation, composer included
-        egui::Panel::bottom("composer").frame(egui::Frame::new().fill(pal.bg).inner_margin(egui::Margin { left: 20, right: 20, top: 6, bottom: 14 })).show(ui, |ui| {
+        egui::Panel::bottom("composer").frame(egui::Frame::new().fill(pal.bg).inner_margin(egui::Margin { left: 20, right: 20, top: 6, bottom: 14 })).show_animated_inside(ui, s.view.is_none() && !matches!(s.dialog, Some(Dialog::Search { .. })), |ui| {
             if !s.online { ui.colored_label(ui.visuals().warn_fg_color, "Reconnecting… new messages may be late"); }
             if !self.error.is_empty() { ui.colored_label(ui.visuals().error_fg_color, &self.error); }
             if let Some(eid) = s.editing {
@@ -1042,17 +1228,26 @@ impl App {
                 ui.scope(|ui| {
                     ui.visuals_mut().selection.stroke = egui::Stroke::new(1.5, pal.link);
                     egui::Frame::new().stroke(egui::Stroke::new(1.0, pal.field)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            format = slack::format_bar(ui, &pal);
-                        });
+                        let bar_id = egui::Id::new("format_bar_hidden");
+                        let bar_hidden = ui.ctx().data(|d| d.get_temp::<bool>(bar_id)).unwrap_or(false);
+                        if !bar_hidden {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                format = slack::format_bar(ui, &pal);
+                            });
+                        }
                         let edit = ui.add(egui::TextEdit::multiline(draft).id(box_id).frame(egui::Frame::NONE).desired_rows(2).desired_width(f32::INFINITY)
-                            .margin(egui::Margin::symmetric(4, 4)).hint_text(format!("Message {place}")));
+                            .margin(egui::Margin::symmetric(4, 4)).hint_text(format!("Message {}", place.replace("# ", "#"))));
                         typed = edit.changed();
                         enter_hit = edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            if slack::icon_button(ui, "paperclip", 17.0, pal.muted, "Attach a file").clicked() { attach_pick = Some(id) }
+                            let (plus, pr) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
+                            ui.painter().circle_filled(plus.center(), 12.0, if pr.hovered() { pal.ink(25) } else { pal.ink(15) });
+                            slack::paint_icon(ui, "plus", plus.center(), 14.0, pal.muted);
+                            if pr.on_hover_text("Attach a file").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { attach_pick = Some(id) }
+                            let aa = ui.add(egui::Button::new(egui::RichText::new("Aa").size(15.0).color(pal.muted)).frame(false)).on_hover_text("Show or hide formatting");
+                            if aa.clicked() { ui.ctx().data_mut(|d| { d.insert_temp(bar_id, !bar_hidden); }) }
                             let smile = slack::icon_button(ui, "smile", 17.0, pal.muted, "Emoji");
                             egui::Popup::menu(&smile).show(|ui| if let Some(e) = emoji_picker(ui) { draft.push_str(&e); ui.close() });
                             if slack::icon_button(ui, "at", 17.0, pal.muted, "Mention someone").clicked() { draft.push('@') }
@@ -1084,15 +1279,30 @@ impl App {
             }
         });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.bg)).show(ui, |ui| {
+            if matches!(s.dialog, Some(Dialog::Search { .. })) {
+                if let Some(Dialog::Search { mut query, results, mut waiting }) = s.dialog.take() {
+                    let mut done = false;
+                    library::search_view(ui, s, &mut query, &results, &mut waiting, &mut gos, &mut done);
+                    if done { ui.data_mut(|d| d.remove::<bool>(egui::Id::new("search_focused"))) } else { s.dialog = Some(Dialog::Search { query, results, waiting }) }
+                }
+                return;
+            }
+            if let Some(mut tab) = s.view {
+                let mut done = false;
+                library::lists_view(ui, s, &mut tab, &mut gos, &mut done);
+                s.view = if done { None } else { Some(tab) };
+                return;
+            }
             if let Some(c) = s.open.and_then(|id| s.conversations.iter().find(|c| c.id == id)) {
                 let full = name_of(c, s);
                 let plain = full.strip_prefix("# ").unwrap_or(&full).to_string();
                 let topic = c.topic.clone().filter(|t| !t.is_empty());
                 let (cid, is_channel, private, starred) = (c.id, c.kind == "channel", c.is_private, c.starred);
-                let members: Vec<String> = c.member_ids.iter().filter_map(|id| s.people.get(id).cloned()).collect();
+                let members: Vec<(i64, String)> = c.member_ids.iter().filter_map(|id| s.people.get(id).map(|n| (*id, n.clone()))).collect();
                 let member_count = c.member_count.unwrap_or(c.member_ids.len() as i64);
                 let (in_huddle, active) = (s.call.as_ref().map(|c| c.conversation), s.huddles.get(&c.id).map_or(0, |v| v.len()));
                 let mut toggle = false;
+                let mut open_tab: Option<usize> = None;
                 egui::Frame::new().inner_margin(egui::Margin { left: 20, right: 16, top: 10, bottom: 0 }).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if is_channel {
@@ -1103,19 +1313,32 @@ impl App {
                         toggle |= title.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                         toggle |= slack::icon_button(ui, "chevron", 14.0, pal.muted, "Details").clicked();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let people = egui::Frame::new().stroke(egui::Stroke::new(1.0, pal.border)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = -6.0;
-                                    for name in members.iter().take(3) { slack::avatar(ui, name, 22.0, None, pal.bg); }
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    ui.label(slack::bold(member_count.to_string(), 14.0).color(pal.muted));
-                                });
-                            });
-                            toggle |= people.response.interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                             if in_huddle.is_none() {
-                                let label = if active > 0 { format!("Join huddle ({active})") } else { "Huddle".into() };
-                                if ui.add(egui::Button::new(slack::bold(label, 14.0).color(pal.text)).fill(pal.bg).stroke(egui::Stroke::new(1.0, pal.field))).clicked() { gos.push(Go::StartHuddle(cid)) }
+                                // as the web's .huddle-btn: a headphones icon and "Start huddle", or a green "Join huddle (n)" while others are in one
+                                let live = active > 0;
+                                let label = if live { format!("Join huddle ({active})") } else { "Start huddle".into() };
+                                let text = ui.painter().layout_no_wrap(label, egui::FontId::new(13.0, slack::bold_family()), pal.text);
+                                let (r, resp) = ui.allocate_exact_size(egui::vec2(10.0 + 16.0 + 6.0 + text.size().x + 10.0, 28.0), egui::Sense::click());
+                                let (fill, ink, edge) = if live { (pal.primary, egui::Color32::WHITE, egui::Stroke::NONE) }
+                                    else { (if resp.hovered() { pal.raised } else { pal.bg }, pal.text, egui::Stroke::new(1.0, pal.border.lerp_to_gamma(pal.field, 0.5))) };
+                                ui.painter().rect(r, 6.0, fill, edge, egui::StrokeKind::Inside);
+                                slack::paint_icon(ui, "headphones", egui::pos2(r.left() + 10.0 + 8.0, r.center().y), 16.0, ink);
+                                ui.painter().galley(egui::pos2(r.left() + 10.0 + 16.0 + 6.0, r.center().y - text.size().y / 2.0), text, ink);
+                                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { gos.push(Go::StartHuddle(cid)) }
                             }
+                            // as the web's .members button: a bordered pill with up to three 24 px tiles (a 2 px page-colour border, 6 px overlap) and the count
+                            let shown: Vec<&(i64, String)> = members.iter().take(3).collect();
+                            let pile = if shown.is_empty() { 0.0 } else { 24.0 + (shown.len() - 1) as f32 * 18.0 };
+                            let count = ui.painter().layout_no_wrap(member_count.to_string(), egui::FontId::new(14.0, slack::bold_family()), pal.muted);
+                            let (pill, resp) = ui.allocate_exact_size(egui::vec2(4.0 + pile + 6.0 + count.size().x + 8.0, 28.0), egui::Sense::click());
+                            ui.painter().rect(pill, 6.0, if resp.hovered() { pal.raised } else { pal.bg }, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+                            for (i, (uid, name)) in shown.iter().enumerate() {
+                                let tile = egui::Rect::from_min_size(pill.min + egui::vec2(4.0 + i as f32 * 18.0, 2.0), egui::vec2(24.0, 24.0));
+                                ui.painter().rect_filled(tile, 6.0, pal.bg);
+                                slack::avatar_of(&mut ui.new_child(egui::UiBuilder::new().max_rect(tile.shrink(2.0))), Some(*uid), name, 20.0, None, pal.bg); // a child that does not move the row's cursor
+                            }
+                            ui.painter().galley(egui::pos2(pill.left() + 4.0 + pile + 6.0, pill.center().y - count.size().y / 2.0), count, pal.muted);
+                            toggle |= resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                             let gold = egui::Color32::from_rgb(0xB7, 0x79, 0x1F);
                             if slack::icon_button(ui, "star", 18.0, if starred { gold } else { pal.muted }, if starred { "Unstar" } else { "Star" }).clicked() {
                                 gos.push(Go::Prefs(cid, serde_json::json!({ "starred": !starred })))
@@ -1124,10 +1347,17 @@ impl App {
                     });
                     if let Some(t) = topic { ui.label(egui::RichText::new(t).size(13.5).color(pal.muted)); }
                     ui.horizontal(|ui| {
-                        let tab = ui.add(egui::Label::new(slack::bold("Messages", 14.0).color(pal.text)).sense(egui::Sense::click()));
-                        ui.painter().hline(tab.rect.x_range(), tab.rect.bottom() + 3.0, egui::Stroke::new(2.5, pal.brand));
-                        ui.add_space(14.0);
-                        if ui.add(egui::Label::new(slack::bold("Pins", 14.0).color(pal.muted)).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { toggle = !s.details }
+                        // as the web's .conv-tabs: an icon and a label each, the open one underlined; Pins and Files open the details on that tab
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (i, (icon, label)) in [("message", "Messages"), ("pin", "Pins"), ("file", "Files")].into_iter().enumerate() {
+                            let text = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::new(13.0, slack::bold_family()), if i == 0 { pal.text } else { pal.muted });
+                            let (r, resp) = ui.allocate_exact_size(egui::vec2(8.0 + 16.0 + 4.0 + text.size().x + 8.0, 34.0), egui::Sense::click());
+                            let ink = if i == 0 { pal.text } else { pal.muted };
+                            slack::paint_icon(ui, icon, egui::pos2(r.left() + 16.0, r.center().y), 16.0, ink);
+                            ui.painter().galley(egui::pos2(r.left() + 28.0, r.center().y - text.size().y / 2.0), text, ink);
+                            if i == 0 { ui.painter().hline(r.x_range(), r.bottom() - 1.0, egui::Stroke::new(2.5, pal.brand)); }
+                            if i > 0 && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { open_tab = Some(if i == 1 { 2 } else { 3 }) }
+                        }
                     });
                     ui.add_space(6.0);
                 });
@@ -1142,6 +1372,7 @@ impl App {
                 });
                 ui.separator();
                 if toggle { s.details = !s.details; if s.details { s.thread = None; s.replies.clear() } }
+                if let Some(n) = open_tab { s.details = true; s.thread = None; s.replies.clear(); ui.data_mut(|d| { d.insert_temp(egui::Id::new("details_tab"), n); }) }
             } else {
                 ui.add_space(20.0);
                 ui.vertical_centered(|ui| ui.weak("Pick a conversation on the left."));
@@ -1157,17 +1388,26 @@ impl App {
                         older = s.messages.get(&id).and_then(|l| l.first()).map(|m| (id, m.id));
                     }
                 }
+                let mut intro_tab: Option<usize> = None;
                 if let Some(c) = s.open.and_then(|id| s.conversations.iter().find(|c| c.id == id)).filter(|c| c.kind == "channel" && s.older.get(&c.id) != Some(&true)) {
                     let (cid, plain) = (c.id, name_of(c, s));
                     ui.add_space(14.0);
-                    ui.label(slack::black(format!("This is the very beginning of the {plain} channel"), 22.0).color(pal.text));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.label(slack::black("This is the very beginning of the ", 22.0).color(pal.text));
+                        ui.label(slack::black(plain.replace("# ", "#"), 22.0).color(pal.text).background_color(pal.link.gamma_multiply(0.12)));
+                        ui.label(slack::black(" channel", 22.0).color(pal.text));
+                    });
                     if let Some(t) = c.topic.as_ref().filter(|t| !t.is_empty()) { ui.label(egui::RichText::new(t).size(15.0).color(pal.muted)); }
                     ui.add_space(8.0);
-                    if ui.add(egui::Button::new(slack::bold("Add people", 14.0).color(pal.text)).fill(pal.bg).stroke(egui::Stroke::new(1.0, pal.field))).clicked() {
-                        s.dialog = Some(Dialog::AddPeople { conversation: cid, picked: HashSet::new(), filter: String::new() })
-                    }
+                    let has_topic = c.topic.as_ref().is_some_and(|t| !t.is_empty());
+                    ui.horizontal(|ui| {
+                        if slack::chip_button(ui, "people", "Add people", &pal).clicked() { intro_tab = Some(1) }
+                        if !has_topic && slack::chip_button(ui, "edit", "Add a topic", &pal).clicked() { intro_tab = Some(0) }
+                    });
                     ui.add_space(10.0);
                 }
+                if let Some(n) = intro_tab { s.details = true; s.thread = None; s.replies.clear(); ui.data_mut(|d| { d.insert_temp(egui::Id::new("details_tab"), n); }) }
                 for m in s.open.and_then(|id| s.messages.get(&id)).into_iter().flatten().filter(|m| m.deleted_at.is_none()) {
                     let at = text::local(&m.created_at);
                     if let Some(day) = at.map(|t| t.date_naive()).filter(|d| last_day != Some(*d)) {
@@ -1175,9 +1415,11 @@ impl App {
                         ui.add_space(10.0);
                         let y = ui.cursor().min.y + 13.0;
                         ui.painter().hline(ui.max_rect().x_range(), y, egui::Stroke::new(1.0, pal.border));
-                        ui.vertical_centered(|ui| {
-                            egui::Frame::new().fill(pal.bg).stroke(egui::Stroke::new(1.0, pal.border)).corner_radius(14.0).inner_margin(egui::Margin::symmetric(12, 3))
-                                .show(ui, |ui| ui.label(slack::bold(text::day_label(day, today), 13.0).color(pal.text)));
+                        ui.vertical_centered(|ui| { // a compact pill centred on the rule, as the web's
+                            let g = ui.painter().layout_no_wrap(text::day_label(day, today), egui::FontId::new(13.0, slack::bold_family()), pal.text);
+                            let (r, _) = ui.allocate_exact_size(g.size() + egui::vec2(28.0, 8.0), egui::Sense::hover());
+                            ui.painter().rect(r, 14.0, pal.bg, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+                            ui.painter().galley(r.center() - g.size() / 2.0, g, pal.text);
                         });
                         ui.add_space(6.0);
                         block = None;
@@ -1199,7 +1441,7 @@ impl App {
                     let continues = at.zip(block.as_ref()).is_some_and(|(at, prev)| text::continues(prev, m.user_id, at));
                     if !continues { ui.add_space(6.0) }
                     let who = s.people.get(&m.user_id).map_or("Someone", |n| n.as_str());
-                    let view = View { me: s.me.id, people: &s.people, pinned: s.open.and_then(|id| s.pinned.get(&id)), saved: &s.saved, images: &s.images };
+                    let view = View { previews: s.prefs.previews, me: s.me.id, people: &s.people, pinned: s.open.and_then(|id| s.pinned.get(&id)), saved: &s.saved, images: &s.images };
                     let hover = at.filter(|_| continues).map(|t| t.format(text::hm()).to_string());
                     message_view(ui, m, &view, if continues { None } else { Some((who, at)) }, hover, false, &mut acts);
                     block = at.map(|t| (m.user_id, t));
@@ -1300,8 +1542,35 @@ fn window_title(unread: i64) -> String {
     if unread > 0 { format!("({unread}) Techomato Connect") } else { "Techomato Connect".into() }
 }
 
+/// The web app's address for a server: connect-api.example.com is served by connect.example.com; a local server by Vite's port.
+fn web_origin(base: &str) -> Option<String> {
+    let host = base.strip_prefix("https://")?;
+    if let Some(rest) = host.strip_prefix("connect-api.") { return Some(format!("https://connect.{rest}")) }
+    None
+}
+
+/// A link to a message that opens in the web app (a thread reply opens its thread).
+fn web_link(base: &str, m: &Message) -> Option<String> {
+    let origin = web_origin(base).or_else(|| base.starts_with("http://localhost").then(|| "http://localhost:5173".to_string()))?;
+    Some(match m.parent_id {
+        Some(p) if !m.also_in_channel => format!("{origin}/#/c/{}/t/{p}", m.conversation_id),
+        _ => format!("{origin}/#/c/{}/m/{}", m.conversation_id, m.id),
+    })
+}
+
+/// What a forwarded message says: an optional note, the quoted text, who wrote it and where, and the link back.
+fn forward_text(note: &str, m: &Message, who: &str, place: Option<&str>, link: Option<&str>) -> String {
+    let quote: String = if m.body.is_empty() { "(a file)".into() } else { m.body.chars().take(4000).collect() };
+    let quote = quote.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n");
+    let mut by = format!("> — {who}");
+    if let Some(p) = place { by += &format!(" in {p}") }
+    if let Some(l) = link { by += &format!(" · {l}") }
+    format!("{}{quote}\n{by}", if note.trim().is_empty() { String::new() } else { format!("{}\n", note.trim()) })
+}
+
 /// What a message needs to know to draw itself.
 struct View<'a> {
+    previews: bool,
     me: i64,
     people: &'a HashMap<i64, String>,
     pinned: Option<&'a HashSet<i64>>, // None inside a thread, where pinning is not offered
@@ -1317,12 +1586,12 @@ fn message_view(ui: &mut egui::Ui, m: &Message, v: &View, header: Option<(&str, 
     let pal = theme::pal(ui.visuals().dark_mode);
     let scope = ui.scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| {
       ui.horizontal_top(|ui| {
-        if let Some((who, _)) = header { slack::avatar(ui, who, 36.0, None, pal.bg); } else { ui.add_space(36.0) }
+        if let Some((who, _)) = header { if slack::avatar_of(ui, Some(m.user_id), who, 36.0, None, pal.bg).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { acts.push(Act::Profile(m.user_id)) } } else { ui.add_space(36.0) }
         ui.add_space(2.0);
         ui.vertical(|ui| {
         if let Some((who, at)) = header {
             ui.horizontal(|ui| {
-                ui.label(slack::bold(who, 15.0).color(pal.text));
+                if ui.add(egui::Label::new(slack::bold(who, 15.0).color(pal.text)).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { acts.push(Act::Profile(m.user_id)) }
                 if let Some(at) = at { ui.label(egui::RichText::new(at.format(text::hm()).to_string()).size(12.0).color(pal.muted)); }
             });
         }
@@ -1335,6 +1604,25 @@ fn message_view(ui: &mut egui::Ui, m: &Message, v: &View, header: Option<(&str, 
                 (true, _) => { ui.weak("Loading picture…"); }
                 _ => if ui.link(format!("{} ({})", f.name, text::size_label(f.size))).on_hover_text("Save to Downloads").clicked() { acts.push(Act::Download(f.clone())) },
             }
+        }
+        if let (true, Some(p)) = (v.previews, &m.preview) {
+            ui.add_space(4.0);
+            let card = egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 8, top: 2, bottom: 2 }).show(ui, |ui| {
+                ui.set_max_width(480.0);
+                if let Some(site) = &p.site { ui.label(egui::RichText::new(site).size(13.0).strong().color(pal.muted)); }
+                if let Some(t) = &p.title { if ui.link(egui::RichText::new(t).strong().size(15.0).color(pal.link)).on_hover_text(&p.url).clicked() { ui.ctx().open_url(egui::OpenUrl::new_tab(&p.url)) } }
+                if let Some(d) = &p.description { ui.label(egui::RichText::new(panels::snippet(d, 200)).size(14.0).color(pal.text)); }
+                if p.image {
+                    match v.images.get(&-p.id) {
+                        Some(Img::Ready(tex)) => { ui.add(egui::Image::new((tex.id(), tex.resolution_vec2())).max_size(egui::vec2(360.0, 200.0)).corner_radius(8.0)); }
+                        None => acts.push(Act::LoadPreview(p.id)),
+                        _ => {}
+                    }
+                }
+                if m.user_id == v.me && ui.small_button("Remove preview").clicked() { acts.push(Act::RemovePreview(m.id)) }
+            });
+            let r = card.response.rect;
+            ui.painter().rect_filled(egui::Rect::from_min_size(r.min, egui::vec2(4.0, r.height())), 2.0, pal.border);
         }
         if m.edited_at.is_some() { ui.weak("(edited)"); }
         if v.pinned.is_some_and(|p| p.contains(&m.id)) { ui.weak("(pinned)"); }
@@ -1350,7 +1638,19 @@ fn message_view(ui: &mut egui::Ui, m: &Message, v: &View, header: Option<(&str, 
         }
         if !in_thread && m.reply_count > 0 {
             let n = m.reply_count;
-            if ui.link(egui::RichText::new(format!("{n} {}", if n == 1 { "reply" } else { "replies" })).size(13.5).color(pal.link)).clicked() { acts.push(Act::Thread(m.clone())) }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let mut seen = HashSet::new();
+                for id in m.reply_user_ids.iter().filter(|id| seen.insert(**id)).take(4) {
+                    slack::avatar_of(ui, Some(*id), v.people.get(id).map_or("?", |n| n.as_str()), 24.0, None, pal.bg);
+                }
+                ui.add_space(4.0);
+                if ui.link(egui::RichText::new(format!("{n} {}", if n == 1 { "reply" } else { "replies" })).size(13.5).color(pal.link).strong()).clicked() { acts.push(Act::Thread(m.clone())) }
+                if let Some(at) = m.last_reply_at.as_deref().and_then(text::local) {
+                    let min = (chrono::Local::now() - at).num_minutes();
+                    ui.label(egui::RichText::new(format!("Last reply {}", text::ago(min, &at.format("%-m/%-d/%Y").to_string()))).size(13.0).color(pal.muted));
+                }
+            });
         }
         });
       });
@@ -1373,7 +1673,10 @@ fn message_view(ui: &mut egui::Ui, m: &Message, v: &View, header: Option<(&str, 
         }
         let saved = v.saved.contains(&m.id);
         if ui.button(if saved { "Remove from saved" } else { "Save for later" }).clicked() { acts.push(Act::Save(m.id, !saved)); ui.close() }
+        if ui.button("Copy link").clicked() { acts.push(Act::CopyLink(m.clone())); ui.close() }
+        if ui.button("Forward message").clicked() { acts.push(Act::Forward(m.clone())); ui.close() }
         if ui.button("Remind me about this").clicked() { acts.push(Act::Remind(m.id)); ui.close() }
+        if !in_thread && m.parent_id.map_or(true, |_| m.also_in_channel) && ui.button("Mark unread").clicked() { acts.push(Act::MarkUnread(m.conversation_id, m.id)); ui.close() }
         if m.user_id == v.me {
             ui.separator();
             if ui.button("Edit message").clicked() { acts.push(Act::Edit(m.clone())); ui.close() }
@@ -1444,8 +1747,8 @@ fn message_body(ui: &mut egui::Ui, body: &str, people: &HashMap<i64, String>) {
                 if s.bold { t = t.strong() }
                 if s.italic { t = t.italics() }
                 if s.strike { t = t.strikethrough() }
-                if s.code { t = t.monospace().background_color(pal.field).color(pal.error_text) }
-                if s.mention { t = t.color(pal.link).background_color(pal.highlight) }
+                if s.code { t = t.monospace().background_color(pal.raised).color(pal.error_text) }
+                if s.mention { t = t.color(pal.text).background_color(pal.link.gamma_multiply(0.16)) } // the normal text colour on a soft tint: readable on every theme
                 if let Some(url) = &s.link { ui.hyperlink_to(t, url) } else { ui.label(t) };
             }
         });
@@ -1472,34 +1775,100 @@ impl eframe::App for App {
         if self.session.is_none() { theme::Prefs::sign_in_look(&ctx) }
         let p = theme::pal(ui.visuals().dark_mode);
         if self.bar != Some((p.chrome, p.on)) && theme::title_bar(frame, &p) { self.bar = Some((p.chrome, p.on)) } // retried until the window exists
+        // closing the window keeps the app running in the tray, so messages and huddles still notify; Quit in the tray menu ends it
+        if ctx.input(|i| i.viewport().close_requested()) && self.session.is_some() && self.tray.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.home = ctx.input(|i| i.viewport().outer_rect).map(|r| r.min);
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(-32000.0, -32000.0)));
+            self.hidden = true;
+            if !self.told_tray {
+                self.told_tray = true;
+                thread::spawn(|| { let _ = notify_rust::Notification::new().summary("Techomato Connect is still running").body("Messages and huddles will keep coming. Quit it from the icon by the clock.").show(); });
+            }
+        }
+        if self.hidden { background::tuck(frame, true) } // winit rewrites the window style on some changes, so keep it applied
+        if self.tucked != self.hidden {
+            self.tucked = self.hidden;
+            background::tuck(frame, self.hidden);
+            if !self.hidden {
+                match self.home.take() { Some(p) => ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(p)), None => if let Some(c) = egui::ViewportCommand::center_on_screen(&ctx) { ctx.send_viewport_cmd(c) } }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        }
+        if let Some((server, token)) = self.restore.take() {
+            // keeps trying while the network is down (a PC that has just started); stops when the server says the sign-in is over
+            self.spawn(&ctx, move || loop {
+                match Api::restore(&server, &token) {
+                    Ok(ok) => break Event::SignedIn(Ok(ok)),
+                    Err(None) => { background::forget(); break Event::SignedIn(Err(String::new())) }
+                    Err(Some(_)) => thread::sleep(Duration::from_secs(30)),
+                }
+            });
+        }
         while let Ok(event) = self.rx.try_recv() { self.handle(&ctx, event) }
         let title = window_title(self.session.as_ref().map_or(0, |s| s.conversations.iter().filter(|c| !c.muted).map(|c| c.unread).sum()));
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;
         }
-        if self.session.is_some() { self.workspace(ui) } else { egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.sign_in(ui)); }
+        if self.session.is_some() { self.workspace(ui) } else {
+            let (area, pal) = (ui.max_rect(), theme::pal(ui.visuals().dark_mode));
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.sign_in(ui));
+            let bar = egui::Rect::from_min_size(area.min, egui::vec2(area.width(), 32.0));
+            slack::title_buttons(ui, bar, if area.width() >= 820.0 { pal.text } else { pal.on }); // drawn last, so it sits above the page
+        }
     }
 }
 
+/// Draws on the processor, not a graphics card: Windows' software renderer (WARP) is used when there is one,
+/// so the app never wakes a GPU and runs the same on any PC. Any other adapter is only the fallback.
+fn pick_adapter(adapters: &[eframe::wgpu::Adapter], surface: Option<&eframe::wgpu::Surface<'_>>) -> Result<eframe::wgpu::Adapter, String> {
+    let ok = |a: &&eframe::wgpu::Adapter| surface.is_none_or(|s| a.is_surface_supported(s));
+    adapters.iter().filter(ok).find(|a| a.get_info().device_type == eframe::wgpu::DeviceType::Cpu)
+        .or_else(|| adapters.iter().find(ok)).cloned().ok_or_else(|| "this PC has no graphics adapter that can show the app".to_string())
+}
+
 fn main() -> eframe::Result {
+    let Some(listener) = background::claim() else { return Ok(()) }; // already running: the first copy shows its window
+    let restore = background::recall();
+    // started with Windows and able to sign itself in: go straight to the tray
+    let hidden = std::env::args().any(|a| a == "--background") && restore.is_some();
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(c) = &mut wgpu_options.wgpu_setup { c.native_adapter_selector = Some(Arc::new(pick_adapter)) }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 720.0]).with_min_inner_size([640.0, 420.0])
-            .with_title("Techomato Connect").with_icon(Arc::new(icon())),
+            .with_position(if hidden { egui::pos2(-32000.0, -32000.0) } else { egui::pos2(120.0, 80.0) }) // started by Windows: off-screen until opened from the tray
+            .with_title("Techomato Connect").with_decorations(false).with_icon(Arc::new(icon())), // no native title bar: the top bar is the title bar
+        wgpu_options,
         ..Default::default()
     };
     eframe::run_native("Techomato Connect", options, Box::new(|cc| {
         slack::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx);
         theme::Prefs::default().apply(&cc.egui_ctx); // the sign-in page is always Light; the saved theme applies after signing in
-        Ok(Box::new(App::new()))
+        let mut app = App::new(restore, hidden);
+        let (tx, ctx) = (app.tx.clone(), cc.egui_ctx.clone());
+        let send = { let (tx, ctx) = (tx.clone(), ctx.clone()); move |c| { let _ = tx.send(Event::Tray(c)); ctx.request_repaint(); } };
+        app.tray = background::tray(&icon(), send.clone());
+        if let Some(listener) = listener { thread::spawn(move || for _ in listener.incoming() { send(background::Cmd::Show) }); }
+        Ok(Box::new(app))
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Needs a Windows PC (WARP ships with it): the adapter the app picks is the software one.
+    #[test]
+    #[ignore]
+    fn the_app_draws_on_the_cpu() {
+        let instance = eframe::wgpu::Instance::default();
+        let adapters = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(instance.enumerate_adapters(eframe::wgpu::Backends::all()));
+        let a = pick_adapter(&adapters, None).unwrap();
+        assert_eq!(a.get_info().device_type, eframe::wgpu::DeviceType::Cpu, "picked {:?}", a.get_info().name);
+    }
 
     #[test]
     fn a_live_message_is_reloaded_read_or_counted_unread() {
@@ -1530,5 +1899,35 @@ mod tests {
         assert!(!pings_for_huddle("huddle_started", false, false, "nothing", false));
         assert!(!pings_for_huddle("huddle_ended", false, false, "all", false));
         assert!(!pings_for_huddle("", false, false, "all", false));
+    }
+
+    fn msg(id: i64, parent: Option<i64>, also: bool, body: &str) -> Message {
+        serde_json::from_value(serde_json::json!({ "id": id, "conversationId": 4, "userId": 1, "body": body, "createdAt": "2026-01-01T00:00:00Z", "parentId": parent, "deletedAt": null, "alsoInChannel": also })).unwrap()
+    }
+
+    #[test]
+    fn a_message_link_opens_the_web_app_and_a_thread_reply_opens_its_thread() {
+        let api = "https://connect-api.techomato.com";
+        assert_eq!(web_link(api, &msg(9, None, false, "x")).as_deref(), Some("https://connect.techomato.com/#/c/4/m/9"));
+        assert_eq!(web_link(api, &msg(9, Some(7), false, "x")).as_deref(), Some("https://connect.techomato.com/#/c/4/t/7"));
+        assert_eq!(web_link(api, &msg(9, Some(7), true, "x")).as_deref(), Some("https://connect.techomato.com/#/c/4/m/9"));
+        assert_eq!(web_link("http://localhost:3100", &msg(9, None, false, "x")).as_deref(), Some("http://localhost:5173/#/c/4/m/9"));
+        assert_eq!(web_link("https://chat.example.org", &msg(9, None, false, "x")), None); // unknown layout: no guessed link
+    }
+
+    #[test]
+    fn a_forwarded_message_is_quoted_with_who_where_and_a_link_back() {
+        let m = msg(9, None, false, "line one\nline two");
+        assert_eq!(forward_text(" see this ", &m, "Ana", Some("# general"), Some("L")), "see this\n> line one\n> line two\n> — Ana in # general · L");
+        assert_eq!(forward_text("", &msg(9, None, false, ""), "Ana", None, None), "> (a file)\n> — Ana");
+    }
+
+    #[test]
+    fn a_link_preview_and_the_previews_setting_are_read() {
+        let m: Message = serde_json::from_value(serde_json::json!({ "id": 1, "conversationId": 1, "userId": 1, "body": "b", "createdAt": "t", "parentId": null, "deletedAt": null,
+            "preview": { "id": 5, "url": "https://x.y", "title": "T", "description": null, "site": "X", "image": true } })).unwrap();
+        assert_eq!(m.preview.map(|p| (p.id, p.title, p.image)), Some((5, Some("T".into()), true)));
+        assert!(theme::Prefs::parse("theme=dark\n").previews); // on unless turned off
+        assert!(!theme::Prefs::parse("previews=0\n").previews);
     }
 }

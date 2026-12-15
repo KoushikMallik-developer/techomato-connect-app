@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { initialState, reduce, type Conversation } from "../src/state";
+import { dotOf, initialState, reduce, type Conversation } from "../src/state";
 import { user } from "./fakeApi";
 import { conv } from "./helpers";
 
@@ -18,4 +18,15 @@ it("a live conversation update keeps my unread and read position", () => {
 it("a new conversation arriving live starts with unread 0 and lastReadId null", () => {
   const s = reduce(initialState(user), { type: "conversation", conversation: live(6, "t") });
   expect(s.conversations.get(6)).toMatchObject({ unread: 0, lastReadId: null });
+});
+
+it("a dot is red while the person is in any huddle, and otherwise their presence", () => {
+  const s = initialState(user);
+  s.presence.set(7, "online");
+  s.presence.set(8, "away");
+  s.huddles.set(3, [7]);
+  expect(dotOf(s, 7)).toBe("huddle"); // in a huddle beats online
+  expect(dotOf(s, 8)).toBe("away");
+  expect(dotOf(s, 9)).toBe("offline"); // never seen
+  expect(dotOf(s, 9, "online")).toBe("online"); // the caller's fallback
 });

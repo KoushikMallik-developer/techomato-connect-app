@@ -25,13 +25,12 @@ fn uses_24_hour() -> bool {
 #[cfg(not(windows))]
 fn uses_24_hour() -> bool { false }
 
-/// "Today", "Yesterday", or "Monday, 14 December" (with the year when it is not this year).
-pub fn day_label(day: NaiveDate, today: NaiveDate) -> String {
-    match (today - day).num_days() {
-        0 => "Today".into(),
-        1 => "Yesterday".into(),
-        _ => day.format(if day.year() == today.year() { "%A, %-d %B" } else { "%A, %-d %B %Y" }).to_string(),
-    }
+/// "Monday, December 14": the web app's date divider, always the full date.
+pub fn day_label(day: NaiveDate, _today: NaiveDate) -> String { day.format("%A, %B %-d").to_string() }
+
+/// "just now", "5 min ago", "3 h ago", or the date: the web app's "Last reply …".
+pub fn ago(minutes: i64, date: &str) -> String {
+    match minutes { m if m < 1 => "just now".into(), m if m < 60 => format!("{m} min ago"), m if m < 1440 => format!("{} h ago", (m as f64 / 60.0).round() as i64), _ => date.into() }
 }
 
 /// Does this message continue the previous person's block (same person, same day, within 5 minutes)?
@@ -82,6 +81,31 @@ pub fn presets(now: DateTime<Local>) -> Vec<(String, DateTime<Local>)> {
     out
 }
 
+/// "Clear after" for a status: when a status chosen by that name ends, as the API's UTC text; None for "Don't clear".
+pub fn clear_at(choice: &str, now: DateTime<Local>) -> Option<String> {
+    let night = |d: NaiveDate| d.and_hms_opt(23, 59, 59).and_then(|t| t.and_local_timezone(Local).earliest());
+    let t = match choice {
+        "30 minutes" => now + Duration::minutes(30),
+        "1 hour" => now + Duration::hours(1),
+        "4 hours" => now + Duration::hours(4),
+        "Today" => night(now.date_naive())?,
+        "This week" => night(now.date_naive() + Duration::days((7 - now.weekday().num_days_from_sunday() as i64) % 7))?, // to Sunday night
+        _ => return None,
+    };
+    Some(t.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+/// How long notifications can be paused for.
+pub fn pause_presets(now: DateTime<Local>) -> Vec<(String, DateTime<Local>)> {
+    let mut out = vec![
+        ("For 30 minutes".to_string(), now + Duration::minutes(30)),
+        ("For 1 hour".to_string(), now + Duration::hours(1)),
+        ("For 2 hours".to_string(), now + Duration::hours(2)),
+    ];
+    if let Some(t) = (now.date_naive() + Duration::days(1)).and_hms_opt(9, 0, 0).and_then(|t| t.and_local_timezone(Local).earliest()) { out.push(("Until tomorrow at 9:00".into(), t)) }
+    out
+}
+
 /// "840 B", "12 KB", "3.4 MB".
 pub fn size_label(bytes: i64) -> String {
     match bytes {
@@ -112,6 +136,28 @@ mod tests {
     }
 
     #[test]
+    fn a_status_clears_after_the_chosen_time_and_never_for_dont_clear() {
+        use chrono::TimeZone;
+        let wed = chrono::Local.with_ymd_and_hms(2026, 12, 16, 10, 0, 0).unwrap();
+        assert_eq!(clear_at("Don't clear", wed), None);
+        let at = |c: &str| chrono::DateTime::parse_from_rfc3339(&clear_at(c, wed).unwrap()).unwrap().with_timezone(&chrono::Local);
+        assert_eq!(at("1 hour"), wed + chrono::Duration::hours(1));
+        assert_eq!(at("Today").format("%d %H:%M:%S").to_string(), "16 23:59:59");
+        assert_eq!(at("This week").format("%d %H:%M:%S").to_string(), "20 23:59:59"); // Sunday night
+        let sun = chrono::Local.with_ymd_and_hms(2026, 12, 20, 10, 0, 0).unwrap();
+        assert_eq!(chrono::DateTime::parse_from_rfc3339(&clear_at("This week", sun).unwrap()).unwrap().with_timezone(&chrono::Local).format("%d").to_string(), "20");
+    }
+
+    #[test]
+    fn pause_choices_are_in_the_future_and_end_with_tomorrow_morning() {
+        use chrono::TimeZone;
+        let now = chrono::Local.with_ymd_and_hms(2026, 12, 16, 22, 30, 0).unwrap();
+        let p = super::pause_presets(now);
+        assert!(p.iter().all(|(_, t)| *t > now));
+        assert_eq!(p.last().map(|(l, _)| l.as_str()), Some("Until tomorrow at 9:00"));
+    }
+
+    #[test]
     fn presets_land_in_the_future_and_skip_a_duplicate_monday() {
         use chrono::{Datelike, TimeZone};
         let wed = chrono::Local.with_ymd_and_hms(2026, 12, 16, 10, 0, 0).unwrap();
@@ -134,10 +180,9 @@ mod tests {
     #[test]
     fn labels_days_and_groups_blocks() {
         let d = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
-        assert_eq!(day_label(d(2026, 12, 14), d(2026, 12, 14)), "Today");
-        assert_eq!(day_label(d(2026, 12, 13), d(2026, 12, 14)), "Yesterday");
-        assert_eq!(day_label(d(2026, 12, 7), d(2026, 12, 14)), "Monday, 7 December");
-        assert_eq!(day_label(d(2025, 12, 7), d(2026, 12, 14)), "Sunday, 7 December 2025");
+        assert_eq!(day_label(d(2026, 12, 14), d(2026, 12, 14)), "Monday, December 14");
+        assert_eq!(day_label(d(2025, 12, 7), d(2026, 12, 14)), "Sunday, December 7");
+        assert_eq!((ago(0, "x"), ago(5, "x"), ago(180, "x"), ago(3000, "d")), ("just now".to_string(), "5 min ago".to_string(), "3 h ago".to_string(), "d".to_string()));
         let t = |h, m| Local.with_ymd_and_hms(2026, 12, 14, h, m, 0).unwrap();
         let prev = (1, t(10, 0));
         assert!(continues(&prev, 1, t(10, 4)));

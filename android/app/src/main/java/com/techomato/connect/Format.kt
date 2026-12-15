@@ -143,11 +143,11 @@ internal fun lines(body: String, name: (Char, Long) -> String = { _, _ -> "unkno
 internal fun styled(spans: List<Span>, pal: Pal): AnnotatedString = buildAnnotatedString {
     for (s in spans) {
         val style = SpanStyle(
-            fontWeight = if (s.bold) FontWeight.Bold else null, fontStyle = if (s.italic) FontStyle.Italic else null,
+            fontWeight = if (s.bold) FontWeight.Bold else if (s.mention) FontWeight.SemiBold else null, fontStyle = if (s.italic) FontStyle.Italic else null,
             textDecoration = if (s.strike) TextDecoration.LineThrough else null,
             fontFamily = if (s.code) FontFamily.Monospace else null,
-            color = if (s.mention) pal.link else if (s.code) pal.errorText else androidx.compose.ui.graphics.Color.Unspecified,
-            background = if (s.mention) pal.highlight else if (s.code) pal.field else androidx.compose.ui.graphics.Color.Unspecified,
+            color = if (s.mention) pal.text else if (s.code) pal.errorText else androidx.compose.ui.graphics.Color.Unspecified,
+            background = if (s.mention) pal.link.copy(alpha = 0.16f) else if (s.code) pal.raised else androidx.compose.ui.graphics.Color.Unspecified,
         )
         val link = s.link
         if (link != null) withLink(LinkAnnotation.Url(link, TextLinkStyles(style.copy(color = pal.link, textDecoration = TextDecoration.Underline)))) { append(s.text) }

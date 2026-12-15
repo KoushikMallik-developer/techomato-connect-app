@@ -30,7 +30,7 @@ import { connectLive } from "../live";
 import { playSound } from "../sounds";
 import { useMenu } from "../a11y";
 import { shouldNotify, shouldNotifyReply, showNotification } from "../notify";
-import { conversationLabel, initialState, pausedNow, reduce, statusOf, type Conversation, type Group, type Me, type Message, type Section } from "../state";
+import { conversationLabel, dotOf, initialState, pausedNow, reduce, statusOf, type Conversation, type Group, type Me, type Message, type Section } from "../state";
 
 const NARROW = "(max-width: 700px)"; // keep in step with theme.css
 
@@ -319,7 +319,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
   };
   const myStatus = statusOf(state.users.get(state.me.id) ?? state.me);
   const paused = pausedNow(state.me);
-  const myPresence = state.me.awayManual ? "away" : state.presence.get(state.me.id) ?? "online";
+  const myPresence = dotOf(state, state.me.id, "online") === "huddle" ? "huddle" : state.me.awayManual ? "away" : state.presence.get(state.me.id) ?? "online";
 
   const mentionCount = [...state.conversations.values()].reduce((n, c) => n + (c.archivedAt ? 0 : c.mentions ?? 0), 0);
   const goHome = () => {
@@ -369,7 +369,7 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
             <div className="menu you-menu" role="menu">
               <div className="you-head">
                 <Avatar id={state.me.id} name={state.me.displayName} size={36} />
-                <span><strong>{state.me.displayName}</strong><span className="muted"><span className={`dot ${myPresence}`} aria-hidden="true" /> {myPresence === "away" ? "Away" : "Active"}</span></span>
+                <span><strong>{state.me.displayName}</strong><span className="muted"><span className={`dot ${myPresence}`} aria-hidden="true" /> {myPresence === "huddle" ? "In a huddle" : myPresence === "away" ? "Away" : "Active"}</span></span>
               </div>
               <button role="menuitem" className="status-item" onClick={() => { setYouOpen(false); setDialog("profile"); }}>
                 {myStatus ? <><span aria-hidden="true">{myStatus.emoji}</span> {myStatus.text || "Update your status"}</> : <><Icon name="smile" size={16} /> Update your status</>}

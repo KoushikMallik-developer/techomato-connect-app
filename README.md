@@ -24,10 +24,17 @@ Staff sign in with their Techomato mail address and mail password, so there is n
 | Channels, DMs, groups, threads | yes | yes | yes |
 | Reactions, mentions, pins, bookmarks, Later | yes | yes | yes |
 | Search | yes | yes | yes |
-| Quick switcher | yes (Ctrl+K) | yes | no |
-| Forwarding a message | yes | no | no |
+| Quick switcher | yes (Ctrl+K) | yes | no (search jumps to a chat) |
+| Forwarding a message, mark unread, copy link | yes | yes | yes |
 | Files and previews | yes | yes | yes |
-| Huddles: audio, camera, screen share | yes | yes | yes |
+| Link previews under a message | yes | yes | yes (no picture) |
+| Profile cards and a People directory | yes | yes | yes |
+| Presence dots: online, away, in a huddle | yes | yes | yes |
+| Away status and pausing notifications | yes | yes | yes |
+| Follow or unfollow a thread, "Also send to the channel" | yes | no | yes |
+| Huddles: audio, camera, screen share | yes | audio only: it shows others' cameras and shared screens but does not send yours | yes |
+| Notifications while the app is closed | no (the tab must be open) | yes (tray) | yes (background service) |
+| Updates from inside the app | not needed | yes | yes |
 | Four themes | yes | yes | yes |
 | Built with | React 19, TypeScript, Vite | Rust, egui | Kotlin, Jetpack Compose |
 
@@ -59,7 +66,7 @@ The layout follows the screen. On a phone-sized window the sidebar becomes the w
 
 ### Windows
 
-A native desktop app (not a website in a frame). The sign-in screen is always Light; after signing in the app uses the theme you picked. The title bar takes the colours of the theme, so it blends in on Windows 11.
+A native desktop app (not a website in a frame). The sign-in screen is always Light; after signing in the app uses the theme you picked. There is no separate title bar: the app's own top bar (logo, search and the window buttons) is the title bar, so it takes the colours of the theme. Closing the window keeps the app running in the tray so messages and huddles still notify you.
 
 | Sign in | Channels and a thread |
 |---|---|
@@ -67,23 +74,25 @@ A native desktop app (not a website in a frame). The sign-in screen is always Li
 
 ### Android
 
-A native app for phones and tablets. Sign-in is always Light. The list and the chat are separate screens on a phone and sit side by side on a tablet or in landscape.
+A native app for phones and tablets. Sign-in is always Light. On a phone the chat fills the screen, the channel list is a side drawer, and the Home, DMs, Activity, Later and More tabs stay at the bottom. On a tablet or in landscape the list and the chat sit side by side.
 
 <p align="center"><img src="docs/screenshots/android-tour.webp" alt="The Android app: the Light sign-in screen, then the home list, a channel and a thread in the Techomato theme" width="900"></p>
 
 ## What it does
 
 - **Conversations:** channels (public or private), direct messages and people groups, with sections you can create to organise the sidebar.
-- **Messages:** replies in threads, reactions, @mentions with notifications, editing and deleting, forwarding (web), pins, bookmarks, "Later" (saved items), reminders, drafts, and sending later on a schedule. The composer has bold, italic, strike-through, links, lists, quotes and code.
+- **Messages:** replies in threads, reactions, @mentions with notifications, editing and deleting, forwarding, marking as unread, copying a link, link previews, pins, bookmarks, "Later" (saved items), reminders, drafts, and sending later on a schedule. The composer has bold, italic, strike-through, links, lists, quotes and code.
 - **Finding things:** search across messages, files, channels and people, a quick switcher (Ctrl+K on the web, Android uses search), and All unreads, Threads, Activity and Drafts & sent views.
+- **People:** profile cards with a photo, title and status, a People directory, and presence dots on avatars (green online, yellow away, red in a huddle). You can set yourself as away or pause notifications.
 - **Files:** attachments with previews. The Attach button appears only when the API has storage set up.
 - **Huddles:** calls from any channel or DM with audio, video and screen sharing. Anyone can watch a shared screen, pick whose video to focus on, and go full screen; on Android a shared screen turns the phone sideways. Huddles appear only when the API has LiveKit set up.
+- **Staying current:** the Windows and Android apps check GitHub for a newer release and install it from inside the app. They also notify you of new messages and huddles while closed (see Native apps below).
 - **Look:** four themes, chosen in Preferences and remembered per browser (and per device in the Windows and Android apps), plus sounds and notification settings.
 - **Signed-out pages:** a landing page at the plain address and a sign-in page at `#/signin`. "Forgot password?" sends people to `https://email.techomato.com/forgot-password`, because the password is the mail password.
 
 ## Four themes
 
-**Light** is the default, with a pale sidebar and the Techomato orange. **Aubergine** has a purple sidebar. **Techomato** is dark with the same orange. **Dark** is plain dark. The web and Windows apps follow the same four.
+**Light** is the default, with a pale sidebar and the Techomato orange. **Aubergine** has a purple sidebar. **Techomato** is dark with the same orange. **Dark** is plain dark. The web, Windows and Android apps follow the same four.
 
 | Light | Aubergine |
 |---|---|
@@ -146,7 +155,9 @@ And so does Android (Light, Aubergine, Techomato, Dark):
 
 Two separate apps that talk to the same API; neither wraps this website.
 
-- **Windows** (`windows/`, Rust + egui): `cargo build --release`, then run `windows/target/release/techomato-connect.exe`. `cargo test` runs the unit test; with an API running, `CONNECT_TEST_SERVER=http://localhost:3000 cargo test -- --ignored` runs the sign-in/send/live test.
+- **Windows** (`windows/`, Rust + egui): `cargo build --release`, then run `windows/target/release/techomato-connect.exe`. Pushing a tag like `v0.1.0` releases it: the signed APK, `techomato-connect_<version>_windows-x64-setup.exe` (Inno Setup, `windows/installer.iss`; installs per user with a Start menu entry and an uninstaller) and `..._windows-x64.msi` (`cargo packager`, `windows/Packager.toml`) are attached to one GitHub Release. CI builds both installers on every push too. Both apps update themselves: at sign-in, then daily, they ask GitHub for the latest release, and the account menu has "Check for updates". Windows downloads the setup file, runs it quietly and restarts; Android downloads the APK and hands it to the system installer, which asks for one confirmation (and, the first time, permission to install from Connect). The app draws on the CPU with Windows' built-in software renderer, so it never starts a graphics card. `cargo test` runs the unit test; with an API running, `CONNECT_TEST_SERVER=http://localhost:3000 cargo test -- --ignored` runs the sign-in/send/live test.
 - **Android** (`android/`, Kotlin + Jetpack Compose): `./gradlew assembleDebug` (JDK 17+ and the Android SDK; set `sdk.dir` in `android/local.properties`). The APK is `android/app/build/outputs/apk/debug/app-debug.apk`. Both apps sign in to `https://connect-api.techomato.com` (there is no server field); a Windows debug build can point at another server with the `CONNECT_SERVER` environment variable.
+
+**Notifications while the app is closed.** Both apps keep their own connection to the API open, so no push service (Firebase or otherwise) is involved. The Windows app stays in the tray when its window is closed and starts with Windows (an option in the installer). The Android app runs a small foreground service, which shows a quiet "Connected" notification, and restarts after a reboot or an update. On phones that close background apps aggressively, allow background activity for Techomato Connect (More menu → "Allow background activity").
 
 Both sign in with the `X-Client: app` header and keep the returned token as a bearer (see the API README). The apps use the Lato font, which is under the SIL Open Font License (`LICENSE-Lato.txt`).

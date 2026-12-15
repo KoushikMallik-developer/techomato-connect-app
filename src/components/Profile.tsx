@@ -1,12 +1,12 @@
 import { useRef, useState, type Dispatch, type FormEvent } from "react";
 import { api, API, ApiError, type User } from "../api";
-import { pausedNow, statusOf, type Action, type State } from "../state";
+import { dotOf, pausedNow, statusOf, type Action, type State } from "../state";
 import { whenText } from "../context";
 import Dialog from "./Dialog";
 import EmojiPicker from "./EmojiPicker";
 import Icon, { Avatar } from "./Icon";
 
-const PRESENCE = { online: "Active", away: "Away", offline: "Offline" } as const;
+const PRESENCE = { online: "Active", away: "Away", offline: "Offline", huddle: "In a huddle" } as const;
 
 /** Someone's profile, as Slack's: big picture, name, title, status and a Message button. */
 export function ProfileCard({ state, userId, onMessage, onEdit, onClose }: {
@@ -18,7 +18,7 @@ export function ProfileCard({ state, userId, onMessage, onEdit, onClose }: {
 }) {
   const u = state.users.get(userId);
   const me = userId === state.me.id;
-  const presence = state.presence.get(userId) ?? (me ? "online" : "offline");
+  const presence = dotOf(state, userId, me ? "online" : "offline");
   const status = statusOf(u);
   const name = u?.displayName ?? "Unknown";
   return (
@@ -186,7 +186,7 @@ export function PeopleView({ state, onProfile }: { state: State; onProfile: (id:
       <ul className="people-grid">
         {people.map((u) => {
           const status = statusOf(u);
-          const presence = state.presence.get(u.id) ?? "offline";
+          const presence = dotOf(state, u.id);
           return (
             <li key={u.id}>
               <button className="person-card" onClick={() => onProfile(u.id)} aria-label={`${u.displayName}${u.title ? `, ${u.title}` : ""}, ${PRESENCE[presence]}`}>

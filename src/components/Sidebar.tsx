@@ -1,6 +1,6 @@
 import { useRef, useState, type Dispatch, type FormEvent, type ReactNode } from "react";
 import { api } from "../api";
-import { conversationLabel, statusOf, type Action, type Conversation, type Section, type State } from "../state";
+import { conversationLabel, dotOf, statusOf, type Action, type Conversation, type Section, type State } from "../state";
 import Dialog from "./Dialog";
 import { ask } from "./Confirm";
 import type { View } from "./ListView";
@@ -102,7 +102,7 @@ export default function Sidebar({ state, dispatch, view, onView, onGroups, onSel
 
   function item(c: Conversation) {
     const other = c.kind === "dm" ? c.memberIds.find((id) => id !== state.me.id) : undefined;
-    const presence = c.kind === "dm" ? state.presence.get(other ?? state.me.id) ?? "offline" : undefined;
+    const presence = c.kind === "dm" ? dotOf(state, other ?? state.me.id) : undefined;
     const huddlers = state.huddles.get(c.id)?.length ?? 0;
     const selected = c.id === state.currentId && !view;
     const others = state.sections.filter((s) => s.id !== c.sectionId);

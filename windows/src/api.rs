@@ -13,6 +13,18 @@ pub struct User {
     pub status_text: Option<String>,
     #[serde(rename = "statusEmoji", default)]
     pub status_emoji: Option<String>,
+    #[serde(rename = "pausedUntil", default)]
+    pub paused_until: Option<String>, // notifications are paused until then
+    #[serde(rename = "awayManual", default)]
+    pub away_manual: bool,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub avatar: Option<String>, // the photo's version; None means initials only
+    #[serde(rename = "statusExpiresAt", default)]
+    pub status_expires_at: Option<String>,
+    #[serde(rename = "deactivatedAt", default)]
+    pub deactivated_at: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -124,6 +136,34 @@ pub struct Found {
     pub messages: Vec<Message>,
 }
 
+/// One line of the Files list: a file somebody shared, and where.
+#[derive(Deserialize, Clone, Debug)]
+pub struct FileRow {
+    pub id: i64,
+    pub name: String,
+    pub size: i64,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(rename = "uploaderId")]
+    pub uploader_id: i64,
+    #[serde(rename = "conversationId", default)]
+    pub conversation_id: i64,
+    #[serde(rename = "createdAt", default)]
+    pub created_at: String,
+}
+
+/// The card under a message that has a link: the page's title, text and picture, fetched by the server.
+#[derive(Deserialize, Clone, Debug)]
+pub struct Preview {
+    pub id: i64,
+    pub url: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub site: Option<String>,
+    #[serde(default)]
+    pub image: bool,
+}
+
 #[derive(Deserialize, Clone, Debug)]
 pub struct Message {
     pub id: i64,
@@ -148,8 +188,14 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
     #[serde(rename = "replyCount", default)]
     pub reply_count: i64,
+    #[serde(rename = "replyUserIds", default)]
+    pub reply_user_ids: Vec<i64>,
+    #[serde(rename = "lastReplyAt", default)]
+    pub last_reply_at: Option<String>,
     #[serde(rename = "alsoInChannel", default)]
     pub also_in_channel: bool,
+    #[serde(default)]
+    pub preview: Option<Preview>,
 }
 
 /// What the live connection can tell us.
@@ -160,6 +206,7 @@ pub enum Live {
     Reacted { message: i64, emoji: String, user: i64, added: bool },
     Pinned { conversation: i64, message: i64, added: bool },
     Typing { conversation: i64, user: i64 },
+    Presence { user: i64, status: String }, // "online", "away" or "offline"
     Refresh, // a conversation, a person or its members changed: reload the lists
     Sections,
     Scheduled,
@@ -223,6 +270,20 @@ impl Api {
         let Login { user, token } = read(res)?;
         Ok((Api { base, token, agent }, user))
     }
+
+    /// Signs back in with a remembered token. `Err(None)`: the server no longer accepts it; `Err(Some(_))`: the server could not be reached, so try again later.
+    pub fn restore(base: &str, token: &str) -> Result<(Api, User), Option<String>> {
+        if !secure(base) { return Err(None) }
+        let api = Api { base: base.to_string(), token: token.to_string(), agent: agent() };
+        let res = api.agent.get(&format!("{base}/me")).header("Authorization", format!("Bearer {token}")).header("X-Client", "app").call().map_err(|e| Some(e.to_string()))?;
+        match res.status().as_u16() {
+            401 => Err(None),
+            s if s >= 500 => Err(Some(format!("Server answered {s}"))),
+            _ => read::<User>(res).map(|u| (api.clone(), u)).map_err(Some),
+        }
+    }
+
+    pub fn token(&self) -> &str { &self.token }
 
     pub fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, String> {
         let res = self.agent.get(&format!("{}{path}", self.base))
@@ -293,8 +354,23 @@ impl Api {
     }
 
     /// The bytes of a file (up to the server's 100 MB limit).
-    pub fn download(&self, id: i64) -> Result<Vec<u8>, String> {
-        let mut res = self.agent.get(&format!("{}/files/{id}", self.base))
+    pub fn download(&self, id: i64) -> Result<Vec<u8>, String> { self.bytes(&format!("/files/{id}")) }
+
+    /// A person's profile photo.
+    pub fn avatar_image(&self, id: i64, version: &str) -> Result<Vec<u8>, String> { self.bytes(&format!("/users/{id}/avatar?v={}", version.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_' && c != '.', ""))) }
+
+    /// The picture of a link preview card.
+    pub fn preview_image(&self, id: i64) -> Result<Vec<u8>, String> { self.bytes(&format!("/previews/{id}/image")) }
+
+    /// Takes the preview card off my own message; returns the message as it now is.
+    pub fn remove_preview(&self, message: i64) -> Result<Message, String> {
+        read(self.agent.delete(&format!("{}/messages/{message}/preview", self.base))
+            .header("Authorization", format!("Bearer {}", self.token)).header("X-Client", "app")
+            .call().map_err(|e| e.to_string())?)
+    }
+
+    fn bytes(&self, path: &str) -> Result<Vec<u8>, String> {
+        let mut res = self.agent.get(&format!("{}{path}", self.base))
             .header("Authorization", format!("Bearer {}", self.token)).header("X-Client", "app")
             .call().map_err(|e| e.to_string())?;
         if res.status().as_u16() >= 400 { return Err(format!("Server answered {}", res.status().as_u16())) }
@@ -316,6 +392,18 @@ impl Api {
         }.map_err(|e| e.to_string())?;
         if res.status().as_u16() == 204 { return Ok(()) }
         read::<serde_json::Value>(res).map(|_| ())
+    }
+
+    /// Changes my own settings (away, pause) and returns me as the server now has me.
+    pub fn patch_me(&self, body: serde_json::Value) -> Result<User, String> {
+        read(self.agent.patch(&format!("{}/me", self.base))
+            .header("Authorization", format!("Bearer {}", self.token)).header("X-Client", "app")
+            .send_json(body).map_err(|e| e.to_string())?)
+    }
+
+    /// Marks a conversation unread from this message on; returns it with its new unread count.
+    pub fn mark_unread(&self, conversation: i64, message: i64) -> Result<Conversation, String> {
+        self.post(&format!("/conversations/{conversation}/unread"), Some(json!({ "messageId": message })))
     }
 
     pub fn mark_read(&self, conversation: i64, last_read_id: i64) -> Result<(), String> {
@@ -396,6 +484,7 @@ pub fn parse_live(text: &str) -> Option<Live> {
         "group.updated" | "group.deleted" => Some(Live::Groups),
         "reminder" => serde_json::from_value(v["reminder"]["message"].clone()).ok().map(Live::Reminder),
         "bookmarks.changed" => Some(Live::Bookmarks(v["conversationId"].as_i64()?)),
+        "presence" => Some(Live::Presence { user: v["userId"].as_i64()?, status: v["status"].as_str()?.into() }),
         "typing" => Some(Live::Typing { conversation: v["conversationId"].as_i64()?, user: v["userId"].as_i64()? }),
         _ => None,
     }
@@ -404,6 +493,14 @@ pub fn parse_live(text: &str) -> Option<Live> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_user_knows_when_notifications_are_paused_and_if_they_are_away() {
+        let u: User = serde_json::from_str(r#"{"id":1,"displayName":"Ana","pausedUntil":"2026-12-16T09:00:00Z","awayManual":true}"#).unwrap();
+        assert_eq!((u.paused_until.as_deref(), u.away_manual), (Some("2026-12-16T09:00:00Z"), true));
+        let plain: User = serde_json::from_str(r#"{"id":1,"displayName":"Ana"}"#).unwrap();
+        assert_eq!((plain.paused_until, plain.away_manual), (None, false));
+    }
 
     #[test]
     fn reads_a_new_message_and_ignores_other_events() {
@@ -552,6 +649,28 @@ mod tests {
     }
 
     /// Same setup as above: reminders, scheduled messages, followed threads, mentions, profile, avatar, groups and sections.
+    #[test]
+    #[ignore]
+    fn away_pause_unread_and_files_reach_the_server() {
+        let server = std::env::var("CONNECT_TEST_SERVER").expect("CONNECT_TEST_SERVER");
+        let (ana, me) = Api::login(&server, "ana@techomato.com", "right-pass").unwrap();
+        assert!(!me.away_manual && me.paused_until.is_none());
+        let u = ana.patch_me(json!({ "awayManual": true, "pausedUntil": "2099-01-01T09:00:00Z" })).unwrap();
+        assert!(u.away_manual && u.paused_until.is_some());
+        let u = ana.patch_me(json!({ "awayManual": false, "pausedUntil": null })).unwrap();
+        assert!(!u.away_manual && u.paused_until.is_none());
+        let general = ana.get::<Vec<Conversation>>("/conversations").unwrap().into_iter().find(|c| c.name.as_deref() == Some("general")).unwrap().id;
+        let (ben, _) = Api::login(&server, "ben@techomato.com", "right-pass").unwrap();
+        let m = ben.send(general, &format!("unread test {}", uuid::Uuid::new_v4().simple()), None, &[]).unwrap(); // my own messages never count as unread
+        ana.mark_read(general, m.id).unwrap();
+        let c = ana.mark_unread(general, m.id).unwrap();
+        assert!(c.unread >= 1 && c.last_read_id == Some(m.id - 1));
+        ana.mark_read(general, m.id).unwrap();
+        let _files: Vec<FileRow> = ana.get("/files").unwrap(); // the list answers (it may be empty)
+        let users: Vec<User> = ana.get("/users").unwrap();
+        assert!(users.iter().any(|u| u.email.as_deref() == Some("ana@techomato.com")));
+    }
+
     #[test]
     #[ignore]
     fn personal_screens_reach_the_server() {

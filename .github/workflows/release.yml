@@ -1,5 +1,6 @@
-# Push a tag like v0.1.0 to release: tests the web app, builds the signed Android APK and the Windows exe,
-# and publishes both on one GitHub Release once both worked. The web app is deployed separately (README → Deploy).
+# Push a tag like v0.1.0 to release. As in techomato-cloud: the web tests run first, the release is created, then
+# Android (signed APK) and Windows (installer .exe and .msi) each build and attach their files. If one fails, the
+# other stays attached. The web app is deployed separately (README → Deploy).
 name: Release
 
 on:
@@ -26,9 +27,25 @@ jobs:
       - run: npm run build
       - run: npm test
 
-  android:
+  release:
     needs: web
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # a tag like v1.2.3-rc1 is a pre-release, so the download page and /releases/latest skip it
+          flags=(); [[ "$GITHUB_REF_NAME" == *-* ]] && flags=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" --title "Techomato Connect ${GITHUB_REF_NAME#v}" --generate-notes
+
+  android:
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -64,16 +81,21 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew testDebugUnitTest assembleRelease
-      - run: cp android/app/build/outputs/apk/release/app-release.apk "techomato-connect_${GITHUB_REF_NAME#v}.apk"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: android
-          path: techomato-connect_*.apk
-          if-no-files-found: error
+      - name: Attach it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          apk="techomato-connect_${GITHUB_REF_NAME#v}_android.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$apk"
+          "$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner" verify --print-certs "$apk" # an unsigned APK can be built without any error, and nobody could install it
+          gh release upload "$GITHUB_REF_NAME" "$apk" --clobber
 
   windows:
-    needs: web
+    needs: release
     runs-on: windows-latest
+    permissions:
+      contents: write
     defaults:
       run:
         shell: bash
@@ -86,27 +108,38 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: windows
+
+      # the app, the installer and the .msi all report the tag's version, so nobody has to edit Cargo.toml before tagging
+      - name: Version from the tag
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          sed -i "0,/^version = .*/s//version = \"${v%%-*}\"/" Cargo.toml
+          grep -q "^version = \"${v%%-*}\"" Cargo.toml || { echo "::error::could not set the version"; exit 1; }
+
       - run: cargo test --release # shares its build with the next line
       - run: cargo build --release
-      - run: cp target/release/techomato-connect.exe "techomato-connect_${GITHUB_REF_NAME#v}.exe"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows
-          path: windows/techomato-connect_*.exe
-          if-no-files-found: error
 
-  # last, and only when both builds worked, so a release never has just one of the apps
-  publish:
-    needs: [android, windows]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
+      - name: Build the installer (.exe)
+        run: |
+          choco install innosetup -y --no-progress
+          iscc "/DAppVersion=${GITHUB_REF_NAME#v}" installer.iss
+
+      - uses: actions/cache@v4
         with:
-          path: files
-          merge-multiple: true
-      - env:
+          path: ~/.cargo/bin/cargo-packager.exe
+          key: cargo-packager-${{ runner.os }}-1
+      - name: Build the .msi
+        run: |
+          command -v cargo-packager || cargo install cargo-packager --locked
+          v="${GITHUB_REF_NAME#v}"
+          cargo packager --release --formats wix
+          cp "$(ls target/packager/*.msi | head -1)" "techomato-connect_${v}_windows-x64.msi"
+
+      - name: Attach them to the release
+        env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" files/* --title "Techomato Connect ${GITHUB_REF_NAME#v}" --generate-notes
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          mv "techomato-connect-setup_${v}.exe" "techomato-connect_${v}_windows-x64-setup.exe"
+          gh release upload "$GITHUB_REF_NAME" "techomato-connect_${v}_windows-x64-setup.exe" "techomato-connect_${v}_windows-x64.msi" --clobber

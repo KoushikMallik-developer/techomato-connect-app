@@ -1,4 +1,4 @@
-# Tests the web app on every push to master and every pull request, so a tag is not the first time they run.
+# Tests the web app and the Windows app (and builds both installers) on every push to master and every pull request, so a tag is not the first time they run.
 name: CI
 
 on:
@@ -18,3 +18,28 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+
+  # the Windows app and its installers are otherwise first built when a tag is pushed
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows
+      - run: cargo test --release
+      - run: cargo test --release -- --ignored the_app_draws_on_the_cpu # the runner has no GPU, so this also proves the no-GPU start
+      - run: cargo build --release
+      - run: choco install innosetup -y --no-progress && iscc installer.iss
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-packager.exe
+          key: cargo-packager-${{ runner.os }}-1
+      - run: command -v cargo-packager || cargo install cargo-packager --locked; cargo packager --release --formats wix && ls target/packager/*.msi

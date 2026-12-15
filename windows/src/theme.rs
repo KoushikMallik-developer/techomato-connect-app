@@ -27,6 +27,12 @@ static THEME: AtomicU8 = AtomicU8::new(0); // an index into THEMES
 /// The colours for egui's light or dark look: Light and Aubergine are the light looks, Techomato and Dark the dark ones.
 pub fn pal(dark: bool) -> Pal { pick(dark, THEME.load(Ordering::Relaxed)) }
 
+/// The colours of one named theme, for the swatches in Preferences.
+pub fn pal_of(id: &str) -> Pal {
+    let i = THEMES.iter().position(|t| t.0 == id).unwrap_or(0) as u8;
+    pick(matches!(id, "techomato" | "dark"), i)
+}
+
 fn pick(dark: bool, theme: u8) -> Pal {
     match (dark, theme) {
         (true, 2) => Pal { chrome: c(0x121316), on: c(0xFFFFFF), side: c(0x1A1B1F), side_active: c(0xC8452D), side_active_text: c(0xFFFFFF), bg: c(0x1A1D21), surface: c(0x222529), raised: c(0x27292D),
@@ -99,9 +105,9 @@ pub fn primary(ctx: &egui::Context, text: impl Into<String>) -> egui::Button<'st
 
 /// Settings kept on this computer: the colour theme (an id from THEMES) and whether to show desktop notifications.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Prefs { pub theme: String, pub notify: bool }
+pub struct Prefs { pub theme: String, pub notify: bool, pub previews: bool }
 
-impl Default for Prefs { fn default() -> Self { Prefs { theme: "light".into(), notify: true } } }
+impl Default for Prefs { fn default() -> Self { Prefs { theme: "light".into(), notify: true, previews: true } } }
 
 impl Prefs {
     pub fn parse(text: &str) -> Prefs {
@@ -110,12 +116,13 @@ impl Prefs {
             match line.split_once('=') {
                 Some(("theme", v)) if THEMES.iter().any(|t| t.0 == v) => p.theme = v.into(), // an old "system" falls back to the default
                 Some(("notify", v)) => p.notify = v != "0",
+                Some(("previews", v)) => p.previews = v != "0",
                 _ => {}
             }
         }
         p
     }
-    pub fn text(&self) -> String { format!("theme={}\nnotify={}\n", self.theme, if self.notify { 1 } else { 0 }) }
+    pub fn text(&self) -> String { format!("theme={}\nnotify={}\npreviews={}\n", self.theme, if self.notify { 1 } else { 0 }, if self.previews { 1 } else { 0 }) }
     fn path() -> Option<std::path::PathBuf> { std::env::var_os("APPDATA").map(|d| std::path::Path::new(&d).join("techomato-connect").join("prefs.txt")) }
     pub fn load() -> Prefs { Self::path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| Self::parse(&t)).unwrap_or_default() }
     pub fn save(&self) {
@@ -138,7 +145,7 @@ mod tests {
 
     #[test]
     fn prefs_round_trip_and_ignore_junk() {
-        let p = Prefs { theme: "dark".into(), notify: false };
+        let p = Prefs { theme: "dark".into(), notify: false, previews: false };
         assert_eq!(Prefs::parse(&p.text()), p);
         assert_eq!(Prefs::parse("theme=neon\nbogus"), Prefs::default());
     }

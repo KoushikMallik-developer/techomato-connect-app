@@ -9,6 +9,7 @@ android {
     defaultConfig {
         applicationId = "com.techomato.connect"
         minSdk = 26
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 37
         // The release workflow sets these from the tag and the run number; a local build keeps the defaults.
         versionCode = System.getenv("VERSION_CODE")?.toInt() ?: 1
@@ -35,5 +36,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.livekit:livekit-android:2.32.0") // huddle audio, camera and screen share
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1") // the Keystore only exists on a device or emulator
+    androidTestImplementation("androidx.test:runner:1.6.2")
     testImplementation("org.json:json:20240303") // the JVM tests have only stubs of android.org.json
 }

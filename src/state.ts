@@ -46,6 +46,13 @@ export type Message = {
   pending?: "sending" | "failed"; // local only: id is 0 until the server copy arrives
 };
 export type Presence = "online" | "away" | "offline";
+export type Dot = Presence | "huddle";
+
+/** What a person's dot shows: red while they are in any huddle, otherwise their presence. */
+export function dotOf(s: Pick<State, "presence" | "huddles">, id: number, fallback: Presence = "offline"): Dot {
+  for (const people of s.huddles.values()) if (people.includes(id)) return "huddle";
+  return s.presence.get(id) ?? fallback;
+}
 
 /** One of my own sidebar sections. */
 export type Section = { id: number; name: string; position: number };

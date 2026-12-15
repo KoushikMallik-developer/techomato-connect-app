@@ -9,6 +9,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -58,10 +62,19 @@ internal fun Logo(size: Dp) = Image(painterResource(R.drawable.logo), null, Modi
 
 /** The rounded-square avatar Slack shows next to a name. */
 @Composable
-internal fun Avatar(name: String, size: Dp = 36.dp) {
+internal fun Avatar(name: String, size: Dp = 36.dp, dot: String? = null) {
     val (initial, slot) = avatarOf(name)
-    Box(Modifier.size(size).background(avatarTiles[slot], RoundedCornerShape(size / 6)), contentAlignment = Alignment.Center) {
-        Text(initial.toString(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.45f).sp)
+    Box(Modifier.size(size)) {
+        Box(Modifier.size(size).background(avatarTiles[slot], RoundedCornerShape(size / 6)), contentAlignment = Alignment.Center) {
+            Text(initial.toString(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.45f).sp)
+        }
+        if (dot != null) {
+            val d = maxOf(8.dp, size * 0.34f)
+            val ring = LocalPal.current.bg
+            val fill = when (dot) { "online" -> Color(0xFF2BAC76); "away" -> Color(0xFFE8A800); "huddle" -> Color(0xFFE01E5A); else -> Color.Transparent }
+            Box(Modifier.align(Alignment.BottomEnd).offset(d / 4, d / 4).size(d).background(ring, CircleShape).padding(1.5.dp)
+                .background(fill, CircleShape).then(if (dot == "offline") Modifier.border(1.5.dp, Color(0xFF8D8D8D), CircleShape) else Modifier))
+        }
     }
 }
 

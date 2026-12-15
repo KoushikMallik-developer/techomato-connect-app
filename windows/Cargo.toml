@@ -19,6 +19,11 @@ livekit = { version = "0.13", features = ["native-tls"] } # huddle audio
 tokio = { version = "1", features = ["rt", "macros", "time", "net"] } # LiveKit is async; one small runtime per huddle
 tokio-stream = "0.1" # reads the pictures of a shared screen or camera
 raw-window-handle = "0.6" # the window, to colour its title bar
+tray-icon = "0.21" # the icon by the clock: closing the window keeps the app running for notifications
+keyring = { version = "3", features = ["windows-native"] } # the remembered sign-in, in Windows' Credential Manager
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1" # the logo inside the .exe
 
 [profile.release]
 opt-level = "s"

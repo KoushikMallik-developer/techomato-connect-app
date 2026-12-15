@@ -13,7 +13,7 @@ import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-data class User(val id: Long, val displayName: String, val title: String = "", val statusText: String = "", val statusEmoji: String = "")
+data class User(val id: Long, val displayName: String, val title: String = "", val statusText: String = "", val statusEmoji: String = "", val awayManual: Boolean = false, val pausedUntil: String = "")
 data class Section(val id: Long, val name: String)
 data class Group(val id: Long, val handle: String, val name: String, val memberIds: List<Long>)
 data class Reminder(val id: Long, val remindAt: String, val done: Boolean, val message: Message)
@@ -25,6 +25,10 @@ data class Conversation(val id: Long, val kind: String, val name: String?, val m
     val memberCount: Int = memberIds.size, val sectionId: Long? = null)
 data class Bookmark(val id: Long, val title: String, val url: String)
 data class FileRef(val id: Long, val name: String, val size: Long, val mime: String)
+/** One line of a conversation's Files tab. */
+data class ConvFile(val file: FileRef, val uploaderId: Long, val createdAt: String)
+/** The link card under a message that has a web address. */
+data class Preview(val id: Long, val url: String, val title: String?, val description: String?, val site: String?)
 
 data class Reaction(val emoji: String, val count: Int, val userIds: List<Long>)
 
@@ -37,6 +41,8 @@ data class Message(
     val reactions: List<Reaction> = listOf(),
     val replyCount: Int = 0,
     val alsoInChannel: Boolean = false,
+    val replyUserIds: List<Long> = listOf(),
+    val preview: Preview? = null,
 ) {
     val system get() = kind != "message"
 }
@@ -53,7 +59,7 @@ private fun JSONObject.long(key: String): Long? = if (isNull(key)) null else get
 
 private fun JSONObject.text(key: String) = if (isNull(key)) "" else optString(key)
 
-fun parseUser(o: JSONObject) = User(o.getLong("id"), o.getString("displayName"), o.text("title"), o.text("statusText"), o.text("statusEmoji"))
+fun parseUser(o: JSONObject) = User(o.getLong("id"), o.getString("displayName"), o.text("title"), o.text("statusText"), o.text("statusEmoji"), !o.isNull("awayManual") && o.optBoolean("awayManual"), o.text("pausedUntil"))
 
 fun parseConversation(o: JSONObject) = Conversation(
     o.getLong("id"), o.getString("kind"), if (o.isNull("name")) null else o.getString("name"),
@@ -72,6 +78,8 @@ fun parseMessage(o: JSONObject) = Message(
         Reaction(r.getString("emoji"), r.getInt("count"), r.optJSONArray("userIds")?.let { u -> List(u.length()) { i -> u.getLong(i) } }.orEmpty())
     } } }.orEmpty(),
     o.optInt("replyCount"), o.optBoolean("alsoInChannel"),
+    o.optJSONArray("replyUserIds")?.let { u -> List(u.length()) { i -> u.getLong(i) } }.orEmpty(),
+    o.optJSONObject("preview")?.let { p -> Preview(p.getLong("id"), p.getString("url"), p.optString("title").ifEmpty { null }, p.optString("description").ifEmpty { null }, p.optString("site").ifEmpty { null }) },
 )
 
 /** What the live connection can tell us. */
@@ -87,9 +95,12 @@ sealed interface Live {
     data object Groups : Live
     data class ReminderWent(val message: Message) : Live
     data class HuddleUpdated(val conversationId: Long, val userIds: List<Long>) : Live
+    data class Presence(val userId: Long, val status: String) : Live
     data class HuddleRing(val conversationId: Long, val fromUserId: Long) : Live
     data class HuddleDeclined(val conversationId: Long, val userId: Long) : Live
     data class Bookmarks(val conversationId: Long) : Live
+    data class Mention(val message: Message) : Live // I was @mentioned
+    data class ThreadReply(val message: Message) : Live // a reply in a thread I follow
 }
 
 fun parseLive(text: String): Live? = runCatching {
@@ -101,12 +112,15 @@ fun parseLive(text: String): Live? = runCatching {
         "pin.added", "pin.removed" -> Live.Pinned(o.getLong("conversationId"), o.getLong("messageId"), type == "pin.added")
         "conversation.created", "conversation.updated", "member.joined", "member.left", "prefs", "user.updated" -> Live.Refresh
         "huddle.updated" -> Live.HuddleUpdated(o.getLong("conversationId"), o.getJSONArray("userIds").let { a -> List(a.length()) { a.getLong(it) } })
+        "presence" -> Live.Presence(o.getLong("userId"), o.getString("status"))
         "huddle.ring" -> Live.HuddleRing(o.getLong("conversationId"), o.getLong("fromUserId"))
         "huddle.declined" -> Live.HuddleDeclined(o.getLong("conversationId"), o.getLong("userId"))
         "sections.changed" -> Live.Sections
         "scheduled.changed" -> Live.Scheduled
         "group.updated", "group.deleted" -> Live.Groups
         "reminder" -> Live.ReminderWent(parseMessage(o.getJSONObject("reminder").getJSONObject("message")))
+        "mention" -> Live.Mention(parseMessage(o.getJSONObject("message")))
+        "thread.reply" -> Live.ThreadReply(parseMessage(o.getJSONObject("message")))
         "bookmarks.changed" -> Live.Bookmarks(o.getLong("conversationId"))
         "typing" -> Live.Typing(o.getLong("conversationId"), o.getLong("userId"))
         else -> null
@@ -167,9 +181,10 @@ class Api(val base: String, private val token: String? = null, private val http:
     }
 
     /** [parentId] makes it a reply in that message's thread. */
-    fun send(conversationId: Long, text: String, parentId: Long? = null, fileIds: List<Long> = listOf()): Message {
+    fun send(conversationId: Long, text: String, parentId: Long? = null, fileIds: List<Long> = listOf(), alsoInChannel: Boolean = false): Message {
         val body = JSONObject().put("body", text).put("clientId", UUID.randomUUID().toString())
         parentId?.let { body.put("parentId", it) }
+        if (alsoInChannel) body.put("alsoInChannel", true)
         if (fileIds.isNotEmpty()) body.put("fileIds", JSONArray(fileIds))
         return parseMessage(JSONObject(call(request("/conversations/$conversationId/messages").post(json(body)))))
     }
@@ -227,6 +242,7 @@ class Api(val base: String, private val token: String? = null, private val http:
     fun scheduled() = array("/scheduled") { Scheduled(it.getLong("id"), it.getLong("conversationId"), it.getString("body"), it.getString("sendAt"), if (it.isNull("error")) null else it.getString("error")) }
     fun threads() = array("/threads") { FollowedThread(parseMessage(it.getJSONObject("message")), it.getInt("unread")) }
     fun mentions() = list("/mentions")
+    fun convFiles(id: Long) = array("/conversations/$id/files") { ConvFile(FileRef(it.getLong("id"), it.getString("name"), it.getLong("size"), it.optString("mime")), it.getLong("uploaderId"), it.optString("createdAt")) }
 
     /** Starts or joins the huddle in a conversation: the LiveKit address and my token for it. */
     fun huddleJoin(conversationId: Long): Pair<String, String> =
@@ -262,6 +278,8 @@ class Api(val base: String, private val token: String? = null, private val http:
         http.newWebSocket(request("/ws").build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) = onOpen()
             override fun onMessage(webSocket: WebSocket, text: String) { parseLive(text)?.let(onEvent) }
+            // the server closed it (signed out, or asked to reconnect): answer, so onClosed follows at once instead of after its timeout
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = onClosed(code)
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) = onClosed(1006)
         })

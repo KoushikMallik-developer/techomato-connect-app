@@ -9,7 +9,7 @@ type App = { id: "windows" | "android" | "ios"; name: string; needs: string; ste
 export default function Download() {
   const latest = useLatestRelease();
   const apps: App[] = [
-    { id: "windows", name: "Windows", needs: "Windows 10 or 11, 64-bit", file: latest?.windows, steps: ["Download the .exe file.", "Open it. If Windows warns you, choose More info, then Run anyway. There is nothing to install.", "Sign in with your Techomato email."] },
+    { id: "windows", name: "Windows", needs: "Windows 10 or 11, 64-bit", file: latest?.windows, steps: ["Download the installer.", "Open it. If Windows warns you, choose More info, then Run anyway. It installs for you only and needs no administrator rights.", "Start Techomato Connect from the Start menu and sign in with your Techomato email."] },
     { id: "android", name: "Android", needs: "Android 8 or newer", file: latest?.android, steps: ["Open the downloaded .apk file on your phone.", "If Android asks, allow installs from your browser or Files app.", "Open Connect and sign in with your Techomato email."] },
     { id: "ios", name: "iPhone", needs: "iPhone and iPad", steps: [] }, // not built yet
   ];

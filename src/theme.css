@@ -31,6 +31,8 @@
   --code: #c01343;              /* inline code: 5.8:1 on its grey */
   --badge: #cd2553;
   --online: #2bac76;
+  --away: #e8a800;             /* away: yellow */
+  --huddle: #e01e5a;           /* in a huddle: red */
   --online-strong: #007a5a;     /* green behind white text (Show huddle, screen share): 5.3:1 */
   --star: #b7791f;              /* starred star: 3.6:1 on white */
   --focus-on-side: #1d9bd1;     /* focus outline on the purple sidebar, rail and top bar: 4.4:1 */
@@ -307,7 +309,8 @@ fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 8px; }
 .who .dot { position: absolute; right: -4px; bottom: -4px; color: var(--side-text); background: var(--side); }
 .conv.selected .who .dot { background: var(--side-active); border-color: var(--side-active); }
 .dot.online { background: var(--online) !important; box-shadow: none; }
-.dot.away { box-shadow: inset 0 0 0 1.5px var(--online); }
+.dot.away { background: var(--away) !important; box-shadow: none; }
+.dot.huddle { background: var(--huddle) !important; box-shadow: none; }
 .badge { background: var(--badge); color: #fff; border-radius: 9px; min-width: 18px; height: 18px; padding: 0 6px; font-size: 12px; font-weight: 700; line-height: 18px; text-align: center; }
 .huddle-mark { color: var(--online); display: inline-flex; }
 .conv.selected .huddle-mark { color: inherit; } /* green is faint on the pale selected row */
@@ -381,7 +384,7 @@ pre {
   border: 1px solid var(--border); border-radius: 4px; padding: 8px; margin: 4px 0 !important; overflow-x: auto; white-space: pre-wrap;
 }
 pre code { color: var(--text); background: none; border: 0; padding: 0; }
-.mention { color: var(--link); background: var(--mention-bg); border-radius: 3px; padding: 0 2px; }
+.mention { color: var(--text); font-weight: 600; background: var(--mention-bg); border-radius: 3px; padding: 0 2px; } /* the normal text colour on a soft tint: readable on every theme */
 .mention.me { background: var(--mention-me-bg); color: var(--mention-me-text); }
 
 /* the ⋯ button: hidden until the message is hovered or focused; its menu holds the reactions, reply and the rest */
@@ -701,7 +704,7 @@ video.attachment { max-width: min(480px, 100%); max-height: 360px; border-radius
 .list-note { padding: 24px 20px; }
 .intro { padding: 24px 20px 8px; display: grid; gap: 6px; }
 .intro h2 { font-size: 22px; font-weight: 900; line-height: 1.3; }
-.intro .hl { color: var(--link); background: var(--mention-bg); border-radius: 4px; padding: 0 4px; }
+.intro .hl { color: var(--text); background: var(--mention-bg); border-radius: 4px; padding: 0 4px; }
 
 /* people picker (New message, Invite, People groups) */
 .picker-people { display: grid; gap: 8px; min-width: 0; }

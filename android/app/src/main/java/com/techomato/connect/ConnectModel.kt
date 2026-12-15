@@ -2,10 +2,13 @@ package com.techomato.connect
 
 import android.app.Application
 import android.app.DownloadManager
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Environment
 import android.provider.OpenableColumns
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.runtime.getValue
@@ -22,7 +25,7 @@ import okhttp3.WebSocket
 import org.json.JSONObject
 import java.net.URLEncoder
 
-private const val SIGNED_OUT = 4401
+internal const val SIGNED_OUT = 4401
 
 /** One person in the huddle I am in. */
 data class Member(
@@ -81,6 +84,9 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
     var open by mutableStateOf<Long?>(null)
     val messages = mutableStateMapOf<Long, List<Message>>()
     val bookmarks = mutableStateMapOf<Long, List<Bookmark>>()
+    val directory = mutableStateMapOf<Long, User>() // everyone, for profile cards
+    val convFiles = mutableStateMapOf<Long, List<ConvFile>>()
+    val following = mutableStateMapOf<Long, Boolean>() // a thread I chose to follow or not
     val pinList = mutableStateMapOf<Long, List<Message>>() // per conversation, the pinned messages themselves
     var browse by mutableStateOf<List<Conversation>?>(null) // public channels, null while loading
     var found by mutableStateOf<List<Message>?>(null) // search results, null until a search runs
@@ -94,11 +100,17 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
     var lists by mutableStateOf<Lists?>(null) // saved, reminders, scheduled, threads, mentions; null while loading
 
     val huddles = mutableStateMapOf<Long, List<Long>>() // conversation -> who is in its huddle
+    val presence = mutableStateMapOf<Long, String>() // person -> "online" or "away"; nobody listed is offline
+
+    /** What a person's dot shows: "huddle" (red) while in any huddle, else "online", "away" (yellow) or "offline". */
+    fun dot(id: Long): String = if (huddles.values.any { id in it }) "huddle" else presence[id] ?: "offline"
     var call by mutableStateOf<Call?>(null)
     var ringing by mutableStateOf<Pair<Long, Long>?>(null) // (conversation, caller): someone is calling me
     private var room: io.livekit.android.room.Room? = null
 
     var foreground = true // set by the activity: notifications are for when the app is not on screen
+    var pendingOpen by mutableStateOf<Long?>(null) // a tapped notification: opened as soon as the workspace is loaded
+    var notificationOpens by mutableStateOf(0) // counts those, so the phone layout can close the conversation list over them
     private var api: Api? = null
     private var socket: WebSocket? = null
 
@@ -106,7 +118,7 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
         val old = prefs.getString("server", null) // older builds saved the server at every sign-in
         if (old != null) prefs.edit().remove("server").apply()
         if (!keepToken(old)) forget()
-        val token = prefs.getString("token", null)
+        val token = Vault.get(prefs)
         if (token != null) {
             restoring = true
             viewModelScope.launch { start(Api(SERVER, token)) { it.me() }; restoring = false }
@@ -121,7 +133,7 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             io { Api(SERVER).login(email, password) }
                 .onSuccess { (user, token) ->
-                    prefs.edit().putString("token", token).apply()
+                    Vault.put(prefs, token)
                     start(Api(SERVER, token)) { user }
                 }
                 .onFailure { error = it.message ?: "Could not sign in" }
@@ -139,6 +151,8 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
         conversations = list
         people = users.associate { it.id to it.displayName }
         connect(session)
+        Visible.app(true) // the app is about to hold the connection, so the service it starts now stays idle instead of loading everything a second time; a failure frees it
+        Background.sync(getApplication())
         open(null)
         io { session.saved() }.onSuccess { list -> saved = list.map { it.id }.toSet() }
         io { session.huddles() }.onSuccess { huddles.clear(); huddles.putAll(it) }
@@ -147,10 +161,12 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
 
     private fun connect(session: Api) {
         socket?.cancel()
-        socket = session.listen(
-            onOpen = { viewModelScope.launch { if (api === session) online = true } },
+        var mine: WebSocket? = null
+        mine = session.listen(
+            onOpen = { if (socket === mine) Visible.app(true); viewModelScope.launch { if (api === session) online = true } },
             onEvent = { e -> viewModelScope.launch { onLive(e) } },
             onClosed = { code ->
+                if (socket === mine) Visible.app(false) // a socket replaced on purpose reports late; it must not undo the new one
                 viewModelScope.launch {
                     if (code == SIGNED_OUT) signOut()
                     else if (api === session) {
@@ -166,6 +182,7 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
                 }
             },
         )
+        socket = mine
     }
 
     private fun setUnread(id: Long, f: (Int) -> Int) {
@@ -184,8 +201,10 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
                 conversations = list
                 users.firstOrNull { it.id == me?.id }?.let { me = it }
                 people = users.associate { it.id to it.displayName }
+                users.forEach { directory[it.id] = it }
             }
             reloading = false
+            heard?.let { heard = null; notifyLive(it, retried = true) }
             if (reloadAgain) { reloadAgain = false; reloadConversations() }
         }
     }
@@ -195,7 +214,27 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { io { session.markRead(id, lastId) } }
     }
 
+    private var heard: Live? = null // a message that arrived before its conversation or sender was known: notified once they are
+
+    /** While the app is alive but off screen it holds the connection and the background service is idle, so this shows the message notification. */
+    private fun notifyLive(e: Live, retried: Boolean = false) {
+        if (!notifications || notifier(Visible.appConnected, foreground) != Notifier.App) return
+        val id = me?.id ?: return
+        val note = liveNote(e, conversations, people, id, me.pausedNow())
+        if (note == null) {
+            val m = when (e) { is Live.Created -> e.message; is Live.Mention -> e.message; is Live.ThreadReply -> e.message; else -> null }
+            if (!retried && m != null && (conversations.none { it.id == m.conversationId } || m.userId !in people)) { heard = e; reloadConversations() }
+            return
+        }
+        when (note.kind) {
+            NoteKind.Message -> notifyMessage(getApplication(), note.title, note.text, note.id, note.conversationId)
+            NoteKind.Huddle -> notifyHuddle(getApplication(), note.title, note.text, note.id, note.conversationId)
+            else -> {} // rings and reminders are shown by their own branches in onLive
+        }
+    }
+
     private fun onLive(e: Live) {
+        notifyLive(e)
         when (e) {
             is Live.Created -> receive(e.message)
             is Live.Changed -> patch(e.message.id) { e.message }
@@ -206,13 +245,14 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
                 loadPins(e.conversationId)
             }
             Live.Refresh -> reloadConversations()
+            is Live.Presence -> presence[e.userId] = e.status
             is Live.HuddleUpdated -> {
                 if (e.userIds.isEmpty() || me?.id in e.userIds) { if (ringing?.first == e.conversationId) ringing = null } // answered, or the caller hung up
                 if (e.userIds.isEmpty()) huddles.remove(e.conversationId) else huddles[e.conversationId] = e.userIds
             }
             is Live.HuddleRing -> if (call == null) {
                 ringing = e.conversationId to e.fromUserId
-                if (notifications) notifyCall(getApplication(), "${people[e.fromUserId] ?: "Someone"} is calling you", e.conversationId.toInt())
+                if (notifications) notifyCall(getApplication(), "${people[e.fromUserId] ?: "Someone"} is calling you", e.conversationId.toInt(), e.conversationId)
             }
             is Live.HuddleDeclined -> call?.takeIf { it.conversationId == e.conversationId }?.let {
                 call = Call(it.conversationId, it.members, "${people[e.userId] ?: "Someone"} declined", it.muted, it.connected)
@@ -222,10 +262,11 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
             Live.Groups -> if (groups != null) loadGroups()
             is Live.ReminderWent -> {
                 notice = "Reminder: " + snippet(e.message.body, 140)
-                if (notifications) notifyReminder(getApplication(), snippet(e.message.body, 140), e.message.id.toInt())
+                if (notifications) notifyReminder(getApplication(), snippet(e.message.body, 140), e.message.id.toInt(), e.message.conversationId)
                 if (lists != null) loadLists()
             }
             is Live.Bookmarks -> if (e.conversationId == open) loadBookmarks(e.conversationId)
+            is Live.Mention, is Live.ThreadReply -> {} // shown by the block at the top of this function, or by the background service
         }
     }
 
@@ -245,7 +286,7 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
         }
         val conv = conversations.firstOrNull { it.id == m.conversationId }
         if (notifications && pingsForHuddle(m, conv, me?.id, foreground)) {
-            notifyHuddle(getApplication(), if (conv!!.kind == "channel") "# ${conv.name}" else "Direct message", m.body, m.id.toInt())
+            notifyHuddle(getApplication(), if (conv!!.kind == "channel") "# ${conv.name}" else "Direct message", m.body, m.id.toInt(), m.conversationId)
         }
         when (plan(conversations.any { it.id == m.conversationId }, m.userId == me?.id, m.conversationId == open)) {
             Plan.Reload -> { reloadConversations(); return } // a new DM or channel
@@ -277,6 +318,13 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
         val session = api ?: return
         viewModelScope.launch { io { session.pins(id) }.onSuccess { list -> pinned[id] = list.map { it.id }.toSet(); pinList[id] = list } }
     }
+
+    fun loadConvFiles(id: Long) {
+        val session = api ?: return
+        viewModelScope.launch { io { session.convFiles(id) }.onSuccess { convFiles[id] = it } }
+    }
+    fun follow(m: Message, on: Boolean) = act(if (on) "PUT" else "DELETE", "/messages/${m.id}/follow") { following[m.id] = on }
+    fun removePreview(m: Message) = act("DELETE", "/messages/${m.id}/preview")
 
     private fun loadBookmarks(id: Long) {
         val session = api ?: return
@@ -451,6 +499,83 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
     fun schedule(conversationId: Long, body: String, at: String) =
         act("POST", "/conversations/$conversationId/scheduled", JSONObject().put("body", body).put("sendAt", at)) { notice = "Scheduled" }
 
+    /** A link to a message that opens in the web app (a thread reply opens its thread). */
+    fun webLink(m: Message): String {
+        val origin = "https://connect." + SERVER.removePrefix("https://connect-api.")
+        return if (m.parentId != null && !m.alsoInChannel) "$origin/#/c/${m.conversationId}/t/${m.parentId}" else "$origin/#/c/${m.conversationId}/m/${m.id}"
+    }
+    fun markUnread(m: Message) = act("POST", "/conversations/${m.conversationId}/unread", JSONObject().put("messageId", m.id)) { reloadConversations() }
+    /** Posts the message, quoted with who wrote it and where, into another conversation. */
+    fun forward(m: Message, to: Long, note: String) {
+        val quote = (m.body.ifEmpty { "(a file)" }).take(4000).lines().joinToString("\n") { "> $it" }
+        val place = conversations.firstOrNull { it.id == m.conversationId }?.let { title(it, this) }
+        val by = "> — ${people[m.userId] ?: "Someone"}" + (place?.let { " in $it" } ?: "") + " · " + webLink(m)
+        val body = (if (note.isBlank()) "" else note.trim() + "\n") + quote + "\n" + by
+        val name = conversations.firstOrNull { it.id == to }?.let { title(it, this) } ?: "the conversation"
+        act("POST", "/conversations/$to/messages", JSONObject().put("body", body).put("clientId", java.util.UUID.randomUUID().toString())) { notice = "Forwarded to $name" }
+    }
+    // ---- updates: GitHub's latest release, downloaded and handed to Android's installer ----
+    var update by mutableStateOf<Updates.State>(Updates.State.Idle)
+    var showUpdate by mutableStateOf(false)
+    private val updateHttp = okhttp3.OkHttpClient()
+    val version: String get() = getApplication<Application>().let { it.packageManager.getPackageInfo(it.packageName, 0).versionName.orEmpty() }
+
+    /** At sign-in: asks at most once a day, and says nothing unless there is something to install. */
+    fun autoCheckUpdate() { if (System.currentTimeMillis() - prefs.getLong("update_checked", 0) >= 86_400_000) checkUpdate(false) }
+
+    fun checkUpdate(manual: Boolean) {
+        if (update is Updates.State.Checking || update is Updates.State.Downloading) { showUpdate = showUpdate || manual; return }
+        if (manual) showUpdate = true
+        update = Updates.State.Checking
+        viewModelScope.launch {
+            io { latestRelease() }.onSuccess { found ->
+                prefs.edit().putLong("update_checked", System.currentTimeMillis()).apply()
+                if (found != null) { update = Updates.State.Available(found); showUpdate = true } else update = Updates.State.UpToDate
+            }.onFailure { update = if (manual) Updates.State.Failed("Couldn't check for updates: ${it.message ?: "no connection"}") else Updates.State.Idle } // a quiet failure: it tries again next time
+        }
+    }
+
+    private fun latestRelease(): Updates.Found? {
+        val req = okhttp3.Request.Builder().url("https://api.github.com/repos/${Updates.REPO}/releases/latest").header("Accept", "application/vnd.github+json").build()
+        updateHttp.newCall(req).execute().use { r ->
+            if (r.code == 404) return null // nothing released yet
+            if (!r.isSuccessful) error("GitHub answered ${r.code}")
+            return Updates.pick(r.body!!.string(), version)
+        }
+    }
+
+    fun installUpdate() {
+        val found = (update as? Updates.State.Available)?.found ?: return
+        val app = getApplication<Application>()
+        if (!app.packageManager.canRequestPackageInstalls()) { // Android asks once, per app, in its own settings
+            app.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            update = Updates.State.Failed("Allow Techomato Connect to install apps in the settings that just opened, then come back and check for updates again.")
+            return
+        }
+        update = Updates.State.Downloading
+        viewModelScope.launch {
+            io { downloadUpdate(found.url) }.onSuccess { file ->
+                val uri = FileProvider.getUriForFile(app, "${app.packageName}.updates", file)
+                app.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+                update = Updates.State.Idle; showUpdate = false
+            }.onFailure { update = Updates.State.Failed("Couldn't download the update: ${it.message ?: "no connection"}") }
+        }
+    }
+
+    private fun downloadUpdate(url: String): java.io.File {
+        require(Updates.trusted(url)) { "the update is not from the Techomato release page" }
+        val file = java.io.File(getApplication<Application>().cacheDir, "updates/connect-update.apk").also { it.parentFile?.mkdirs() }
+        updateHttp.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { r ->
+            if (!r.isSuccessful) error("GitHub answered ${r.code}")
+            r.body!!.byteStream().use { input -> file.outputStream().use { input.copyTo(it) } }
+        }
+        return file
+    }
+
+    private fun refreshMe() { val s = api ?: return; viewModelScope.launch { io { s.me() }.onSuccess { me = it } } }
+    fun setAway(away: Boolean) = act("PATCH", "/me", JSONObject().put("awayManual", away)) { refreshMe() }
+    fun pauseNotifications(until: String?) = act("PATCH", "/me", JSONObject().put("pausedUntil", until ?: JSONObject.NULL)) { refreshMe() }
+
     fun saveProfile(name: String, title: String, status: String, emoji: String) = act("PATCH", "/me", JSONObject()
         .put("displayName", name).put("title", title).put("statusText", status).put("statusEmoji", if (emoji.isEmpty()) JSONObject.NULL else emoji)) { reloadConversations() }
 
@@ -473,7 +598,7 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
     fun removeAvatar() = act("DELETE", "/me/avatar") { notice = "Picture removed" }
 
     fun chooseTheme(value: String) { theme = value; prefs.edit().putString("theme", value).apply() }
-    fun chooseNotifications(on: Boolean) { notifications = on; prefs.edit().putBoolean("notifications", on).apply() }
+    fun chooseNotifications(on: Boolean) { notifications = on; prefs.edit().putBoolean("notifications", on).apply(); Background.sync(getApplication()) }
 
     fun newGroup(handle: String, name: String) = act("POST", "/groups", JSONObject().put("handle", handle).put("name", name)) { loadGroups() }
     fun deleteGroup(g: Group) = act("DELETE", "/groups/${g.id}") { loadGroups() }
@@ -591,13 +716,13 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
 
     fun closeThread() { thread = null; replies = listOf() }
 
-    fun sendReply(text: String, onFailed: () -> Unit) {
+    fun sendReply(text: String, alsoInChannel: Boolean = false, onFailed: () -> Unit) {
         val session = api
         val parent = thread
         if (session == null || parent == null) return onFailed()
         error = ""
         viewModelScope.launch {
-            io { session.send(parent.conversationId, text, parent.id) }.onSuccess { receive(it) }
+            io { session.send(parent.conversationId, text, parent.id, alsoInChannel = alsoInChannel) }.onSuccess { receive(it) }
                 .onFailure { error = it.message ?: "Could not send"; onFailed() }
         }
     }
@@ -617,15 +742,16 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun forget() = prefs.edit().remove("token").apply()
+    private fun forget() = Vault.clear(prefs)
 
     fun signOut() {
         val session = api
         forget()
-        socket?.cancel()
+        socket?.cancel(); socket = null; Visible.app(false)
         api = null; me = null; conversations = listOf(); messages.clear(); open = null
         thread = null; replies = listOf(); editing = null; pinned.clear(); saved = setOf(); bookmarks.clear(); pinList.clear(); browse = null; found = null; sections = listOf(); groups = null; lists = null
-        call = null; ringing = null; huddles.clear()
+        call = null; ringing = null; huddles.clear(); presence.clear()
+        Background.stop(getApplication())
         if (session != null) viewModelScope.launch { io { session.logout() } }
     }
 }

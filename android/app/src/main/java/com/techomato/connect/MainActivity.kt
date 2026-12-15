@@ -1,6 +1,7 @@
 package com.techomato.connect
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -25,6 +26,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.height
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -36,11 +38,14 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -124,12 +129,18 @@ import java.time.format.DateTimeFormatter
 class MainActivity : ComponentActivity() {
     private val model by viewModels<ConnectModel>()
 
-    override fun onStart() { super.onStart(); model.foreground = true }
-    override fun onStop() { super.onStop(); model.foreground = false }
+    override fun onStart() { super.onStart(); model.foreground = true; Visible.on = true }
+    override fun onStop() { super.onStop(); model.foreground = false; Visible.on = false }
+
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); tapped(intent) }
+
+    /** A tapped notification asks for its conversation; the model opens it once the workspace has loaded. */
+    private fun tapped(intent: Intent?) { intent?.getLongExtra(EXTRA_CONVERSATION, 0L)?.takeIf { it > 0 }?.let { model.pendingOpen = it } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        tapped(intent)
         // Android 13+ asks before the first notification; a refusal just means no huddle pings.
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             registerForActivityResult(ActivityResultContracts.RequestPermission()) {}.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -141,7 +152,7 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(LocalPal provides pal, LocalContentColor provides pal.text) { MaterialTheme(colorScheme = scheme(pal, dark), typography = SlackType) {
                 val startHuddle = rememberStartHuddle(model)
                 val wide = LocalConfiguration.current.screenWidthDp >= 600 // tablet or landscape: list and chat side by side
-                val listOnly = model.me != null && !wide && model.open == null && model.thread == null // the purple channel list fills the screen
+                val listOnly = false // phones keep the list in a side drawer, so the chat is never under a purple bar
                 val signedOut = model.me == null && !model.restoring // the purple brand header sits under the status bar
                 SideEffect { // light status-bar icons over the purple list, dark ones over white
                     WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -150,7 +161,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 Column(Modifier.fillMaxSize().background(if (listOnly) pal.chrome else if (signedOut) pal.chrome else MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding()) {
-                    if (model.me != null) { if (!model.stageOpen) HuddleStrip(model); RingDialog(model, startHuddle) }
+                    if (model.me != null) { LaunchedEffect(model.pendingOpen) { model.pendingOpen?.let { id -> if (model.conversations.any { it.id == id }) { model.open(id); model.notificationOpens++ }; model.pendingOpen = null } }; if (!model.stageOpen) HuddleStrip(model); RingDialog(model, startHuddle); LaunchedEffect(Unit) { model.autoCheckUpdate() }; if (model.showUpdate) UpdateDialog(model) }
                     when {
                         model.me != null && model.stageOpen && model.call != null -> HuddleStage(model)
                         model.restoring -> Restoring()
@@ -165,13 +176,54 @@ class MainActivity : ComponentActivity() {
                             }
                             if (model.thread != null) Column(Modifier.width(360.dp).fillMaxHeight()) { Thread(model) }
                         }
-                        model.thread != null -> Thread(model)
-                        model.open == null -> Conversations(model)
-                        else -> Chat(model, wide = false)
+                        else -> PhoneShell(model)
                     }
                 }
             } }
         }
+    }
+}
+
+/** The phone layout: the open conversation fills the screen and the channel list is a side drawer, as Slack's. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun PhoneShell(model: ConnectModel) {
+    val pal = LocalPal.current
+    val drawer = androidx.compose.material3.rememberDrawerState(androidx.compose.material3.DrawerValue.Closed)
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val openMenu = { scope.launch { drawer.open() }; Unit }
+    val hub = remember { Hub() }
+    HubDialogs(model, hub)
+    LaunchedEffect(Unit) { if (model.open == null && model.thread == null) drawer.open() } // nothing open yet: show the list first
+    LaunchedEffect(model.notificationOpens) { if (model.notificationOpens > 0) drawer.close() } // a tapped notification goes straight to its chat
+    // the tabs sit outside the drawer, so the list slides over the chat but never hides them
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.weight(1f)) {
+            androidx.compose.material3.ModalNavigationDrawer(drawerState = drawer, drawerContent = {
+                androidx.compose.material3.ModalDrawerSheet(Modifier.widthIn(max = 340.dp), drawerShape = androidx.compose.ui.graphics.RectangleShape, drawerContainerColor = pal.side, windowInsets = androidx.compose.foundation.layout.WindowInsets(0)) {
+                    Conversations(model, hub, wide = false) { scope.launch { drawer.close() } }
+                }
+            }) {
+                Column(Modifier.fillMaxSize()) {
+                    when {
+                        model.thread != null -> Thread(model)
+                        model.open == null -> {
+                            Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(48.dp).tap("Conversations") { openMenu() }, contentAlignment = Alignment.Center) { Ic(R.drawable.ic_menu, pal.text, 22.dp) }
+                            }
+                            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                                Logo(64.dp)
+                                Text("Pick a conversation", Modifier.padding(top = 12.dp), color = pal.muted, fontWeight = FontWeight.Bold)
+                                TextButton({ openMenu() }) { Text("Open conversations", color = pal.link) }
+                            }
+                        }
+                        else -> Chat(model, wide = false, onMenu = { openMenu() })
+                    }
+                }
+            }
+        }
+        // the keyboard takes the room while typing; the tabs come back with it closed
+        if (!androidx.compose.foundation.layout.WindowInsets.isImeVisible) BottomTabs(model, hub, { hub.onlyDms = false; hub.onlyUnread = false; openMenu() }, { hub.onlyDms = true; openMenu() })
     }
 }
 
@@ -251,10 +303,22 @@ private fun SideRow(text: String, selected: Boolean = false, strong: Boolean = f
     }
 }
 
+/** What the tabs and the dialogs behind them share: the drawer's list and the phone's bottom bar are two views of one. */
+private class Hub {
+    var dialog by mutableStateOf("") // "dm", "channel", "browse", "search", "lists0" ... "sections"
+    var more by mutableStateOf(false)
+    var pausing by mutableStateOf(false)
+    var confirm by mutableStateOf(false)
+    var onlyUnread by mutableStateOf(false)
+    var onlyDms by mutableStateOf(false)
+}
+
+/** The dialogs the tabs, the menus and the list open. */
 @Composable
-private fun Conversations(model: ConnectModel) {
-    var confirm by remember { mutableStateOf(false) }
-    var dialog by remember { mutableStateOf("") } // "dm", "channel", "browse" or "search"
+private fun HubDialogs(model: ConnectModel, hub: Hub) {
+    var dialog by hub::dialog
+    var pausing by hub::pausing
+    var confirm by hub::confirm
     when (dialog) {
         "dm" -> PeopleDialog(model, "New message", setOf(), 8, "Start", { model.startDm(it) }, { dialog = "" })
         "channel" -> NewChannelDialog(model) { dialog = "" }
@@ -262,14 +326,12 @@ private fun Conversations(model: ConnectModel) {
         "search" -> SearchDialog(model) { dialog = "" }
         "lists0", "lists2", "lists3", "lists4" -> ListsDialog(model, dialog.last().digitToInt()) { dialog = "" }
         "profile" -> ProfileDialog(model) { dialog = "" }
+        "people" -> PeopleDirectoryDialog(model) { dialog = "" }
         "prefs" -> PreferencesDialog(model) { dialog = "" }
         "groups" -> GroupsDialog(model) { dialog = "" }
         "sections" -> SectionsDialog(model) { dialog = "" }
     }
-    var more by remember { mutableStateOf(false) }
-    var onlyUnread by remember { mutableStateOf(false) }
-    var onlyDms by remember { mutableStateOf(false) }
-    var closed by rememberSaveable { mutableStateOf(setOf<String>()) }
+    if (pausing) WhenDialog("Pause notifications until", { model.pauseNotifications(it) }, { pausing = false })
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
         title = { Text("Sign out?") },
@@ -277,6 +339,58 @@ private fun Conversations(model: ConnectModel) {
         confirmButton = { TextButton({ confirm = false; model.signOut() }) { Text("Sign out") } },
         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } },
     )
+}
+
+/** Home, DMs, Activity, Later and More; [onHome] and [onDms] decide what the first two do (the phone opens its drawer). */
+@Composable
+private fun BottomTabs(model: ConnectModel, hub: Hub, onHome: () -> Unit, onDms: () -> Unit) {
+    val pal = LocalPal.current
+    val dim = pal.dim
+    var dialog by hub::dialog
+    var more by hub::more
+    var pausing by hub::pausing
+    var confirm by hub::confirm
+    var onlyDms by hub::onlyDms
+    Row(Modifier.fillMaxWidth().background(pal.chrome).padding(vertical = 6.dp)) {
+            @Composable fun RowScope.Tab(icon: Int, label: String, active: Boolean, onClick: () -> Unit) {
+                Column(Modifier.weight(1f).tap(role = Role.Tab, selected = active, onClick = onClick).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Ic(icon, if (active) pal.on else dim, 22.dp)
+                    Text(label, color = if (active) pal.on else dim, fontSize = 11.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                }
+            }
+            Tab(R.drawable.ic_home, "Home", !onlyDms, onHome)
+            Tab(R.drawable.ic_message, "DMs", onlyDms, onDms)
+            Tab(R.drawable.ic_bell, "Activity", false) { dialog = "lists4" }
+            Tab(R.drawable.ic_bookmark, "Later", false) { dialog = "lists0" }
+            Box(Modifier.weight(1f)) {
+                Column(Modifier.fillMaxWidth().tap("More") { more = true }.padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Ic(R.drawable.ic_dots, dim, 22.dp)
+                    Text("More", color = dim, fontSize = 11.sp)
+                }
+                DropdownMenu(more, { more = false }) {
+                    for ((label, d) in listOf("Saved items and activity" to "lists0", "People" to "people", "Your profile" to "profile", "Preferences" to "prefs", "User groups" to "groups", "Sidebar sections" to "sections", "Browse channels" to "browse", "New channel" to "channel"))
+                        DropdownMenuItem({ Text(label) }, { more = false; dialog = d })
+                    val paused = model.me.pausedNow()
+                    DropdownMenuItem({ Text(if (model.me?.awayManual == true) "Set yourself as active" else "Set yourself as away") }, { more = false; model.setAway(model.me?.awayManual != true) })
+                    DropdownMenuItem({ Text("Check for updates (${model.version})") }, { more = false; model.checkUpdate(true) })
+                    DropdownMenuItem({ Text(if (paused) "Resume notifications" else "Pause notifications") }, { more = false; if (paused) model.pauseNotifications(null) else pausing = true })
+                    // phones that close background apps need this allowed, or the connection that carries notifications is cut
+                    val ctx = androidx.compose.ui.platform.LocalContext.current
+                    if (!ctx.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName))
+                        DropdownMenuItem({ Text("Allow background activity") }, { more = false; ctx.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:${ctx.packageName}"))) })
+                    DropdownMenuItem({ Text("Sign out (${model.me?.displayName.orEmpty()})") }, { more = false; confirm = true })
+                }
+            }
+        }
+}
+
+@Composable
+private fun Conversations(model: ConnectModel, hub: Hub = remember { Hub() }, wide: Boolean = true, onPicked: () -> Unit = {}) {
+    var dialog by hub::dialog
+    var onlyUnread by hub::onlyUnread
+    var onlyDms by hub::onlyDms
+    if (wide) HubDialogs(model, hub) // on the phone the screen around the drawer shows them
+    var closed by rememberSaveable { mutableStateOf(setOf<String>()) }
     val pal = LocalPal.current
     val dim = pal.dim
     val warn = pal.warn
@@ -324,8 +438,8 @@ private fun Conversations(model: ConnectModel) {
                 if (open) items(rows, key = { it.id }) { c ->
                     // a muted conversation stays quiet: not bold, dim count
                     val label = if (c.kind == "channel") c.name.orEmpty() else title(c, model)
-                    SideRow(label, selected = model.open == c.id, strong = c.unread > 0 && !c.muted, quiet = c.muted, count = c.unread, onClick = { model.open(c.id) }) { tint ->
-                        if (c.kind == "channel") Ic(if (c.isPrivate) R.drawable.ic_lock else R.drawable.ic_hash, tint, 18.dp) else Avatar(label, 22.dp)
+                    SideRow(label, selected = model.open == c.id, strong = c.unread > 0 && !c.muted, quiet = c.muted, count = c.unread, onClick = { model.open(c.id); onPicked() }) { tint ->
+                        if (c.kind == "channel") Ic(if (c.isPrivate) R.drawable.ic_lock else R.drawable.ic_hash, tint, 18.dp) else Avatar(label, 22.dp, model.dot(c.memberIds.firstOrNull { it != model.me?.id } ?: c.memberIds.firstOrNull() ?: 0L))
                     }
                 }
                 if (open && isChannels) item(key = "add-channels") { SideRow("Add channels", quiet = true, onClick = { dialog = "browse" }) { Ic(R.drawable.ic_plus, it, 18.dp) } }
@@ -333,29 +447,7 @@ private fun Conversations(model: ConnectModel) {
             }
             item(key = "section") { SideRow("Create a section", quiet = true, onClick = { dialog = "sections" }) { Ic(R.drawable.ic_plus, it, 18.dp) } }
         }
-        Row(Modifier.fillMaxWidth().background(pal.chrome).padding(vertical = 6.dp)) {
-            @Composable fun RowScope.Tab(icon: Int, label: String, active: Boolean, onClick: () -> Unit) {
-                Column(Modifier.weight(1f).tap(role = Role.Tab, selected = active, onClick = onClick).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Ic(icon, if (active) pal.on else dim, 22.dp)
-                    Text(label, color = if (active) pal.on else dim, fontSize = 11.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
-                }
-            }
-            Tab(R.drawable.ic_home, "Home", !onlyDms) { onlyDms = false; onlyUnread = false }
-            Tab(R.drawable.ic_message, "DMs", onlyDms) { onlyDms = !onlyDms }
-            Tab(R.drawable.ic_bell, "Activity", false) { dialog = "lists4" }
-            Tab(R.drawable.ic_bookmark, "Later", false) { dialog = "lists0" }
-            Box(Modifier.weight(1f)) {
-                Column(Modifier.fillMaxWidth().tap("More") { more = true }.padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Ic(R.drawable.ic_dots, dim, 22.dp)
-                    Text("More", color = dim, fontSize = 11.sp)
-                }
-                DropdownMenu(more, { more = false }) {
-                    for ((label, d) in listOf("Saved items and activity" to "lists0", "Your profile" to "profile", "Preferences" to "prefs", "User groups" to "groups", "Sidebar sections" to "sections", "Browse channels" to "browse", "New channel" to "channel"))
-                        DropdownMenuItem({ Text(label) }, { more = false; dialog = d })
-                    DropdownMenuItem({ Text("Sign out (${model.me?.displayName.orEmpty()})") }, { more = false; confirm = true })
-                }
-            }
-        }
+        if (wide) BottomTabs(model, hub, { onlyDms = false; onlyUnread = false }, { onlyDms = !onlyDms })
     }
 }
 
@@ -396,6 +488,10 @@ private fun MessageRow(model: ConnectModel, m: Message, header: Boolean, inThrea
     var more by remember { mutableStateOf(false) }
     var reminding by remember { mutableStateOf(false) }
     if (reminding) WhenDialog("Remind me about this", { model.remind(m, it) }, { reminding = false })
+    var card by remember { mutableStateOf(false) }
+    if (card) ProfileCardDialog(model, m.userId) { card = false }
+    var forwarding by remember { mutableStateOf(false) }
+    if (forwarding) ForwardDialog(model, m) { forwarding = false }
     if (more) EmojiPicker({ more = false; model.react(m, it) }, { more = false })
     val mine = m.userId == model.me?.id
     val clipboard = LocalClipboardManager.current
@@ -411,7 +507,7 @@ private fun MessageRow(model: ConnectModel, m: Message, header: Boolean, inThrea
     )
     Box {
         Row(Modifier.fillMaxWidth().padding(top = if (header) 4.dp else 0.dp).combinedClickable(onClick = {}, onLongClick = { menu = true })) {
-          if (header) Avatar(model.people[m.userId] ?: "Someone") else Spacer(Modifier.size(36.dp))
+          if (header) Box(Modifier.tap("Profile of ${model.people[m.userId] ?: "someone"}") { card = true }) { Avatar(model.people[m.userId] ?: "Someone") } else Spacer(Modifier.size(36.dp))
           Spacer(Modifier.width(10.dp))
           Column(Modifier.weight(1f)) {
             if (header) Row(verticalAlignment = Alignment.CenterVertically) {
@@ -428,6 +524,19 @@ private fun MessageRow(model: ConnectModel, m: Message, header: Boolean, inThrea
                     if (bitmap != null) Image(bitmap, f.name, Modifier.padding(top = 4.dp).widthIn(max = 280.dp).heightIn(max = 280.dp).clickable { model.download(f) })
                     else Text("Loading picture…", style = MaterialTheme.typography.bodySmall, color = muted)
                 } else TextButton({ model.download(f) }) { Text("${f.name} (${sizeLabel(f.size)})") }
+            }
+            m.preview?.let { p ->
+                val uri = LocalUriHandler.current
+                Column(Modifier.padding(top = 6.dp).fillMaxWidth().border(1.dp, LocalPal.current.border, RoundedCornerShape(8.dp)).padding(10.dp)) {
+                    Row(verticalAlignment = Alignment.Top) {
+                        Column(Modifier.weight(1f)) {
+                            p.site?.let { Text(it, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = muted) }
+                            p.title?.let { Text(it, Modifier.clickable { runCatching { uri.openUri(p.url) } }, color = LocalPal.current.link, fontWeight = FontWeight.Bold) }
+                            p.description?.let { Text(snippet(it, 200), fontSize = 14.sp) }
+                        }
+                        if (mine) Box(Modifier.size(32.dp).tap("Remove preview") { model.removePreview(m) }, contentAlignment = Alignment.Center) { Ic(R.drawable.ic_close, muted, 16.dp) }
+                    }
+                }
             }
             if (m.edited) Text("(edited)", style = MaterialTheme.typography.bodySmall, color = muted)
             if (pinned) Text("(pinned)", style = MaterialTheme.typography.bodySmall, color = muted)
@@ -454,9 +563,12 @@ private fun MessageRow(model: ConnectModel, m: Message, header: Boolean, inThrea
             DropdownMenuItem({ Text("More reactions…") }, { menu = false; more = true })
             if (!inThread) DropdownMenuItem({ Text("Reply in thread") }, { menu = false; model.openThread(m) })
             DropdownMenuItem({ Text("Copy text") }, { menu = false; clipboard.setText(AnnotatedString(m.body)) })
+            DropdownMenuItem({ Text("Copy link") }, { menu = false; clipboard.setText(AnnotatedString(model.webLink(m))) })
+            DropdownMenuItem({ Text("Forward message") }, { menu = false; forwarding = true })
             if (!inThread) DropdownMenuItem({ Text(if (pinned) "Unpin from conversation" else "Pin to conversation") }, { menu = false; model.pin(m, !pinned) })
             DropdownMenuItem({ Text(if (saved) "Remove from saved" else "Save for later") }, { menu = false; model.save(m, !saved) })
             DropdownMenuItem({ Text("Remind me about this") }, { menu = false; reminding = true })
+            if (!inThread && (m.parentId == null || m.alsoInChannel)) DropdownMenuItem({ Text("Mark unread") }, { menu = false; model.markUnread(m) })
             if (mine) {
                 DropdownMenuItem({ Text("Edit message") }, { menu = false; model.editing = m })
                 DropdownMenuItem({ Text("Delete message") }, { menu = false; confirm = true })
@@ -466,8 +578,8 @@ private fun MessageRow(model: ConnectModel, m: Message, header: Boolean, inThrea
 }
 
 @Composable
-private fun ColumnScope.Chat(model: ConnectModel, wide: Boolean) {
-    BackHandler(enabled = !wide) { model.open(null) }
+private fun ColumnScope.Chat(model: ConnectModel, wide: Boolean, onMenu: () -> Unit = {}) {
+    BackHandler(enabled = !wide) { onMenu() } // back opens the list, as it used to go back to it
     val id = model.open!!
     val list = model.messages[id].orEmpty().filter { !it.deleted }
     val state = rememberLazyListState()
@@ -484,7 +596,7 @@ private fun ColumnScope.Chat(model: ConnectModel, wide: Boolean) {
     if (details && conv != null) DetailsDialog(model, conv) { details = false }
     val pal = LocalPal.current
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (!wide) Box(Modifier.size(48.dp).tap("Back") { model.open(null) }, contentAlignment = Alignment.Center) { Ic(R.drawable.ic_back, pal.text, 22.dp) }
+        if (!wide) Box(Modifier.size(48.dp).tap("Conversations") { onMenu() }, contentAlignment = Alignment.Center) { Ic(R.drawable.ic_menu, pal.text, 22.dp) }
         else Spacer(Modifier.width(12.dp))
         Row(Modifier.weight(1f).tap("Channel details") { details = true }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (conv?.kind == "channel") Ic(if (conv.isPrivate) R.drawable.ic_lock else R.drawable.ic_hash, pal.text, 18.dp)
@@ -567,7 +679,7 @@ private fun ColumnScope.Chat(model: ConnectModel, wide: Boolean) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).border(1.dp, pal.field, RoundedCornerShape(8.dp))) {
             FormatTools(tf) { tf = it }
             TextField(tf, { tf = it; if (it.text.isNotEmpty()) model.typingNotice(id) }, Modifier.fillMaxWidth(),
-                placeholder = { Text("Message " + conv?.let { if (it.kind == "channel") "# " + it.name.orEmpty() else title(it, model) }.orEmpty(), color = pal.muted) }, maxLines = 5,
+                placeholder = { Text("Message " + conv?.let { if (it.kind == "channel") "#" + it.name.orEmpty() else title(it, model) }.orEmpty(), color = pal.muted) }, maxLines = 5,
                 colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                     focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
             Row(Modifier.padding(start = 4.dp, end = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -663,10 +775,15 @@ private fun ColumnScope.Thread(model: ConnectModel) {
     val parent = model.thread ?: return
     var tf by rememberSaveable(parent.id, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
     val draft = tf.text
+    var also by remember(parent.id) { mutableStateOf(false) }
     val replies = model.replies.filter { !it.deleted }
     Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(48.dp).tap("Back") { model.closeThread() }, contentAlignment = Alignment.Center) { Ic(R.drawable.ic_back, LocalPal.current.text, 22.dp) }
         Text("Thread", fontWeight = FontWeight.Black, fontSize = 18.sp)
+        model.conversations.firstOrNull { it.id == parent.conversationId }?.let { Text("  " + title(it, model), color = LocalPal.current.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)) }
+        Spacer(Modifier.weight(1f))
+        val follows = model.following[parent.id] ?: (parent.userId == model.me?.id || model.me?.id in parent.replyUserIds)
+        androidx.compose.material3.OutlinedButton({ model.follow(parent, !follows) }, shape = RoundedCornerShape(6.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp)) { Text(if (follows) "Unfollow" else "Follow", color = LocalPal.current.text) }
     }
     LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp)) {
         item(key = "parent") {
@@ -681,18 +798,22 @@ private fun ColumnScope.Thread(model: ConnectModel) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).border(1.dp, pal.field, RoundedCornerShape(8.dp))) {
         FormatTools(tf) { tf = it }
         Row(verticalAlignment = Alignment.Bottom) {
-            TextField(tf, { tf = it }, Modifier.weight(1f), placeholder = { Text("Reply…", color = pal.muted) }, maxLines = 5,
+            TextField(tf, { tf = it }, Modifier.weight(1f), placeholder = { Text("Message reply", color = pal.muted) }, maxLines = 5,
                 colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                     focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
             Box(Modifier.size(48.dp).tap("Send reply", enabled = can) {
                 val text = draft.trim()
                 tf = TextFieldValue("")
-                model.sendReply(text) { if (tf.text.isEmpty()) tf = TextFieldValue(text, TextRange(text.length)) }
+                model.sendReply(text, also) { if (tf.text.isEmpty()) tf = TextFieldValue(text, TextRange(text.length)) }
             }, contentAlignment = Alignment.Center) {
                 Box(Modifier.size(width = 40.dp, height = 32.dp).background(if (can) pal.primary else pal.raised, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
                     Ic(R.drawable.ic_send, if (can) Color.White else pal.muted, 18.dp)
                 }
             }
         }
+    }
+    val chan = model.conversations.firstOrNull { it.id == parent.conversationId }
+    if (chan?.kind == "channel") Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 12.dp).toggleable(also, role = Role.Checkbox) { also = it }, verticalAlignment = Alignment.CenterVertically) {
+        androidx.compose.material3.Checkbox(also, null); Text("  Also send to #${chan.name.orEmpty()}")
     }
 }

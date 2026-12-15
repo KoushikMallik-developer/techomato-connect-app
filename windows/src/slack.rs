@@ -39,7 +39,7 @@ macro_rules! icons {
 }
 icons!("hash", "lock", "search", "threads", "send", "people", "plus", "home", "message", "bell", "bookmark", "dots", "compose", "inbox",
        "chevron", "forward", "star", "smile", "at", "paperclip", "bold", "italic", "strike", "link", "list", "olist", "quote", "code",
-       "codeblock", "pin", "headphones", "video", "info", "close", "edit", "clock", "user");
+       "codeblock", "pin", "headphones", "video", "info", "close", "edit", "clock", "user", "file");
 
 fn texture(ctx: &egui::Context, key: &str, png: &[u8]) -> TextureHandle {
     let id = egui::Id::new(("texture", key));
@@ -78,17 +78,51 @@ pub fn initials(name: &str) -> String {
 }
 
 /// A rounded square of the person's colour with their initials; `online` adds the green or hollow presence dot.
-pub fn avatar(ui: &mut Ui, name: &str, size: f32, online: Option<bool>, ring: Color32) -> egui::Response {
+/// The little dot on a picture: green when active, yellow when away, red while in a huddle, hollow when offline.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Dot { Online, Away, Huddle, Offline }
+
+pub fn avatar(ui: &mut Ui, name: &str, size: f32, online: Option<Dot>, ring: Color32) -> egui::Response { avatar_of(ui, None, name, size, online, ring) }
+
+/// CSS-style hsl (hue in degrees, saturation and lightness 0..1) as a colour.
+fn hsl(h: f32, s: f32, l: f32) -> Color32 {
+    let a = s * l.min(1.0 - l);
+    let f = |n: f32| { let k = (n + h / 30.0) % 12.0; ((l - a * (k - 3.0).min(9.0 - k).min(1.0).max(-1.0)) * 255.0).round() as u8 };
+    Color32::from_rgb(f(0.0), f(8.0), f(4.0))
+}
+
+/// A bordered button with an icon and a label (the web's `.secondary.small`), 28 px high.
+pub fn chip_button(ui: &mut Ui, icon: &str, label: &str, pal: &Pal) -> egui::Response {
+    let text = ui.painter().layout_no_wrap(label.to_string(), FontId::new(13.0, bold_family()), pal.text);
+    let (r, resp) = ui.allocate_exact_size(vec2(10.0 + 16.0 + 6.0 + text.size().x + 10.0, 28.0), Sense::click());
+    ui.painter().rect(r, 6.0, if resp.hovered() { pal.raised } else { pal.bg }, egui::Stroke::new(1.0, pal.border.lerp_to_gamma(pal.field, 0.5)), egui::StrokeKind::Inside);
+    paint_icon(ui, icon, pos2(r.left() + 18.0, r.center().y), 16.0, pal.text);
+    ui.painter().galley(pos2(r.left() + 32.0, r.center().y - text.size().y / 2.0), text, pal.text);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The photo someone uploaded, once it has been fetched (see `App::fetch_photos`).
+pub fn photo(ctx: &egui::Context, user: i64) -> Option<egui::TextureHandle> {
+    ctx.data(|d| d.get_temp::<egui::TextureHandle>(egui::Id::new(("photo", user))))
+}
+
+/// Like `avatar`, but shows the person's photo when they have one.
+pub fn avatar_of(ui: &mut Ui, user: Option<i64>, name: &str, size: f32, online: Option<Dot>, ring: Color32) -> egui::Response {
     const TILES: [u32; 6] = [0x367C9A, 0x2E8B57, 0xB05D1C, 0x8A4FA8, 0xC0394F, 0x4B5BA8];
     let (_, slot) = crate::text::avatar(name);
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    let c = TILES[slot];
-    ui.painter().rect_filled(rect, size * 0.17, Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initials(name), FontId::new(size * 0.4, black_family()), Color32::WHITE);
-    if let Some(on) = online {
-        let dot = pos2(rect.right() - 1.0, rect.bottom() - 1.0);
-        ui.painter().circle(dot, size * 0.2, if on { Color32::from_rgb(0x2B, 0xAC, 0x76) } else { ring }, egui::Stroke::new(2.0, ring));
-        if !on { ui.painter().circle_stroke(dot, size * 0.12, egui::Stroke::new(1.5, Color32::from_white_alpha(170))); }
+    if let Some(tex) = user.and_then(|u| photo(ui.ctx(), u)) {
+        egui::Image::new((tex.id(), vec2(size, size))).corner_radius(size * 0.17).paint_at(ui, rect);
+    } else {
+        let fill = match user { Some(id) => hsl((id * 47 % 360) as f32, 0.45, 0.32), None => { let c = TILES[slot]; Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8) } }; // the web: hsl(id*47, 45%, 32%)
+        ui.painter().rect_filled(rect, size * 0.17, fill);
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initials(name), FontId::new(size * 0.4, black_family()), Color32::WHITE);
+    }
+    if let Some(d) = online {
+        let at = pos2(rect.right() - 1.0, rect.bottom() - 1.0);
+        let fill = match d { Dot::Online => Some(Color32::from_rgb(0x2B, 0xAC, 0x76)), Dot::Away => Some(Color32::from_rgb(0xE8, 0xA8, 0x00)), Dot::Huddle => Some(Color32::from_rgb(0xE0, 0x1E, 0x5A)), Dot::Offline => None };
+        ui.painter().circle(at, size * 0.2, fill.unwrap_or(ring), egui::Stroke::new(2.0, ring));
+        if fill.is_none() { ui.painter().circle_stroke(at, size * 0.12, egui::Stroke::new(1.5, Color32::from_rgb(0x8D, 0x8D, 0x8D))); }
     }
     response
 }
@@ -119,7 +153,7 @@ pub fn rail_item(ui: &mut Ui, icon: &str, label: &str, active: bool, count: i64,
 }
 
 /// What a sidebar row starts with.
-pub enum Lead<'a> { Icon(&'static str), Person(&'a str, Option<bool>), Nothing }
+pub enum Lead<'a> { Icon(&'static str), Person(&'a str, Option<Dot>, Option<i64>), Nothing }
 
 /// One sidebar row: icon or avatar, a name that is cut with "…" when long, and a red count.
 pub fn side_row(ui: &mut Ui, lead: Lead, text: &str, strong: bool, active: bool, count: i64, pal: &Pal) -> egui::Response {
@@ -128,10 +162,17 @@ pub fn side_row(ui: &mut Ui, lead: Lead, text: &str, strong: bool, active: bool,
     let color = if active { pal.side_active_text } else if strong { pal.on } else { pal.ink(178) };
     let mut x = rect.left() + 10.0;
     match lead {
+        Lead::Icon("plus") => {
+            // the web's small tile behind a "+" row
+            let tile = Rect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(20.0, 20.0));
+            ui.painter().rect_filled(tile, 4.0, pal.ink(25));
+            paint_icon(ui, "plus", tile.center(), 12.0, color);
+            x += 26.0
+        }
         Lead::Icon(name) => { paint_icon(ui, name, pos2(x + 8.0, rect.center().y), 17.0, color); x += 26.0 }
-        Lead::Person(name, online) => {
+        Lead::Person(name, online, user) => {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(x - 2.0, rect.center().y - 10.0), vec2(20.0, 20.0))));
-            avatar(&mut child, name, 20.0, online, if active { pal.side_active } else { pal.side });
+            avatar_of(&mut child, user, name, 20.0, online, if active { pal.side_active } else { pal.side });
             x += 26.0;
         }
         Lead::Nothing => {}
@@ -242,4 +283,45 @@ pub fn apply_format(ctx: &egui::Context, id: egui::Id, text: &mut String, f: &Fo
     state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(from), egui::text::CCursor::new(to))));
     state.store(ctx, id);
     ctx.memory_mut(|m| m.request_focus(id));
+}
+
+/// Minimise, maximise and close, drawn in `rect` at its right edge: the window has no frame of its own, so its title bar is the app's top bar.
+pub fn title_buttons(ui: &mut Ui, rect: Rect, ink: Color32) {
+    let maximized = ui.input(|i| i.viewport().maximized).unwrap_or(false);
+    let (w, close_red) = (46.0, Color32::from_rgb(0xE8, 0x11, 0x23));
+    for (n, kind) in ["min", "max", "close"].into_iter().enumerate() {
+        let r = Rect::from_min_size(egui::pos2(rect.right() - w * (3 - n) as f32, rect.top()), egui::vec2(w, rect.height()));
+        let resp = ui.interact(r, ui.id().with(("title-button", kind)), egui::Sense::click());
+        let red = kind == "close" && resp.hovered();
+        if red { ui.painter().rect_filled(r, 0.0, close_red); } else if resp.hovered() { ui.painter().rect_filled(r, 0.0, ink.gamma_multiply(0.18)); }
+        let (c, ink) = (r.center(), if red { Color32::WHITE } else { ink });
+        let line = egui::Stroke::new(1.2, ink);
+        let p = ui.painter();
+        match kind {
+            "min" => { p.line_segment([c - egui::vec2(5.0, 0.0), c + egui::vec2(5.0, 0.0)], line); }
+            "max" if maximized => {
+                p.rect(Rect::from_center_size(c + egui::vec2(1.5, -1.5), egui::vec2(8.0, 8.0)), 0.0, Color32::TRANSPARENT, line, egui::StrokeKind::Inside);
+                p.rect(Rect::from_center_size(c + egui::vec2(-1.0, 1.0), egui::vec2(8.0, 8.0)), 0.0, Color32::TRANSPARENT, line, egui::StrokeKind::Inside);
+            }
+            "max" => { p.rect(Rect::from_center_size(c, egui::vec2(10.0, 10.0)), 0.0, Color32::TRANSPARENT, line, egui::StrokeKind::Inside); }
+            _ => {
+                p.line_segment([c - egui::vec2(5.0, 5.0), c + egui::vec2(5.0, 5.0)], line);
+                p.line_segment([c + egui::vec2(-5.0, 5.0), c + egui::vec2(5.0, -5.0)], line);
+            }
+        }
+        if resp.clicked() {
+            ui.ctx().send_viewport_cmd(match kind {
+                "min" => egui::ViewportCommand::Minimized(true),
+                "max" => egui::ViewportCommand::Maximized(!maximized),
+                _ => egui::ViewportCommand::Close,
+            });
+        }
+    }
+}
+
+/// Makes `rect` move the window when dragged and maximise it on a double click, as a title bar does. Add it before the widgets on top of it.
+pub fn drag_window(ui: &mut Ui, rect: Rect, id: &str) {
+    let r = ui.interact(rect, ui.id().with(id), egui::Sense::click_and_drag());
+    if r.drag_started_by(egui::PointerButton::Primary) { ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag) }
+    if r.double_clicked() { let m = ui.input(|i| i.viewport().maximized).unwrap_or(false); ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!m)) }
 }
