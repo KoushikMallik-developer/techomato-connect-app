@@ -113,8 +113,10 @@ jobs:
       - name: Version from the tag
         run: |
           v="${GITHUB_REF_NAME#v}"
-          sed -i "0,/^version = .*/s//version = \"${v%%-*}\"/" Cargo.toml
-          grep -q "^version = \"${v%%-*}\"" Cargo.toml || { echo "::error::could not set the version"; exit 1; }
+          for f in Cargo.toml Packager.toml; do
+            sed -i "0,/^version = .*/s//version = \"${v%%-*}\"/" "$f"
+            grep -q "^version = \"${v%%-*}\"" "$f" || { echo "::error::could not set the version in $f"; exit 1; }
+          done
 
       - run: cargo test --release # shares its build with the next line
       - run: cargo build --release
@@ -122,7 +124,7 @@ jobs:
       - name: Build the installer (.exe)
         run: |
           choco install innosetup -y --no-progress
-          iscc "/DAppVersion=${GITHUB_REF_NAME#v}" installer.iss
+          MSYS_NO_PATHCONV=1 iscc "/DAppVersion=${GITHUB_REF_NAME#v}" installer.iss
 
       - uses: actions/cache@v4
         with:
@@ -130,9 +132,9 @@ jobs:
           key: cargo-packager-${{ runner.os }}-1
       - name: Build the .msi
         run: |
-          command -v cargo-packager || cargo install cargo-packager --locked
+          command -v cargo-packager || cargo install cargo-packager --version 0.11.8 --locked
           v="${GITHUB_REF_NAME#v}"
-          cargo packager --release --formats wix
+          cargo packager -c Packager.toml --release --formats wix # named, because it was not found on its own
           cp "$(ls target/packager/*.msi | head -1)" "techomato-connect_${v}_windows-x64.msi"
 
       - name: Attach them to the release

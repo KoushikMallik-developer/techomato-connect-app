@@ -6,6 +6,9 @@ on:
     branches: [master]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   web:
     runs-on: ubuntu-24.04
@@ -35,11 +38,21 @@ jobs:
         with:
           workspaces: windows
       - run: cargo test --release
-      - run: cargo test --release -- --ignored the_app_draws_on_the_cpu # the runner has no GPU, so this also proves the no-GPU start
+      # the runner has no GPU, so this also proves the no-GPU case; the grep fails the step if the test is renamed and nothing runs
+      - run: |
+          cargo test --release -- --ignored the_app_draws_on_the_cpu | tee cpu-test.log && grep -q "test result: ok. 1 passed" cpu-test.log
       - run: cargo build --release
-      - run: choco install innosetup -y --no-progress && iscc installer.iss
+      - run: choco install innosetup -y --no-progress && MSYS_NO_PATHCONV=1 iscc /DAppVersion=0.0.0 installer.iss # same argument as the release, so it is tested on every push
       - uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/cargo-packager.exe
           key: cargo-packager-${{ runner.os }}-1
-      - run: command -v cargo-packager || cargo install cargo-packager --locked; cargo packager --release --formats wix && ls target/packager/*.msi
+      - run: command -v cargo-packager || cargo install cargo-packager --version 0.11.8 --locked; cargo packager -c Packager.toml --release --formats wix && ls target/packager/*.msi
+      # to try an installer without pushing a tag
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installers
+          path: |
+            windows/techomato-connect-setup_*.exe
+            windows/target/packager/*.msi
+          retention-days: 7

@@ -1,5 +1,6 @@
 # Settings for the .msi (cargo packager --formats wix). The installer .exe comes from installer.iss.
 product-name = "Techomato Connect"
+version = "0.1.0" # the release workflow replaces this with the tag's version
 identifier = "com.techomato.connect"
 publisher = "Techomato"
 out-dir = "target/packager"
