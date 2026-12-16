@@ -47,7 +47,7 @@ jobs:
         with:
           path: ~/.cargo/bin/cargo-packager.exe
           key: cargo-packager-${{ runner.os }}-1
-      - run: command -v cargo-packager || cargo install cargo-packager --version 0.11.8 --locked; cargo packager -c Packager.toml --release --formats wix && ls target/packager/*.msi
+      - run: command -v cargo-packager || cargo install cargo-packager --version 0.11.8 --locked; cargo packager --release --formats wix && ls target/packager/*.msi
       # to try an installer without pushing a tag
       - uses: actions/upload-artifact@v4
         with:

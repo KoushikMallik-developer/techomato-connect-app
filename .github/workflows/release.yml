@@ -113,10 +113,8 @@ jobs:
       - name: Version from the tag
         run: |
           v="${GITHUB_REF_NAME#v}"
-          for f in Cargo.toml Packager.toml; do
-            sed -i "0,/^version = .*/s//version = \"${v%%-*}\"/" "$f"
-            grep -q "^version = \"${v%%-*}\"" "$f" || { echo "::error::could not set the version in $f"; exit 1; }
-          done
+          sed -i "0,/^version = .*/s//version = \"${v%%-*}\"/" Cargo.toml
+          grep -q "^version = \"${v%%-*}\"" Cargo.toml || { echo "::error::could not set the version"; exit 1; }
 
       - run: cargo test --release # shares its build with the next line
       - run: cargo build --release
@@ -126,6 +124,15 @@ jobs:
           choco install innosetup -y --no-progress
           MSYS_NO_PATHCONV=1 iscc "/DAppVersion=${GITHUB_REF_NAME#v}" installer.iss
 
+      - name: Attach the installer (.exe)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          mv "techomato-connect-setup_${v}.exe" "techomato-connect_${v}_windows-x64-setup.exe"
+          gh release upload "$GITHUB_REF_NAME" "techomato-connect_${v}_windows-x64-setup.exe" --clobber
+
       - uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/cargo-packager.exe
@@ -134,14 +141,10 @@ jobs:
         run: |
           command -v cargo-packager || cargo install cargo-packager --version 0.11.8 --locked
           v="${GITHUB_REF_NAME#v}"
-          cargo packager -c Packager.toml --release --formats wix # named, because it was not found on its own
+          cargo packager --release --formats wix
           cp "$(ls target/packager/*.msi | head -1)" "techomato-connect_${v}_windows-x64.msi"
-
-      - name: Attach them to the release
+      - name: Attach the .msi
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          v="${GITHUB_REF_NAME#v}"
-          mv "techomato-connect-setup_${v}.exe" "techomato-connect_${v}_windows-x64-setup.exe"
-          gh release upload "$GITHUB_REF_NAME" "techomato-connect_${v}_windows-x64-setup.exe" "techomato-connect_${v}_windows-x64.msi" --clobber
+        run: gh release upload "$GITHUB_REF_NAME" "techomato-connect_${GITHUB_REF_NAME#v}_windows-x64.msi" --clobber

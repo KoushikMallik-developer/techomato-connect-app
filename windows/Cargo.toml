@@ -25,6 +25,16 @@ keyring = { version = "3", features = ["windows-native"] } # the remembered sign
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1" # the logo inside the .exe
 
+# the .msi (cargo packager --formats wix); it takes its name and version from [package]. The installer .exe comes from installer.iss.
+[package.metadata.packager]
+product-name = "Techomato Connect"
+identifier = "com.techomato.connect"
+publisher = "Techomato"
+out-dir = "target/packager"
+binaries-dir = "target/release"
+binaries = [{ path = "techomato-connect.exe", main = true }]
+icons = ["assets/logo.ico"]
+
 [profile.release]
 opt-level = "s"
 lto = true
