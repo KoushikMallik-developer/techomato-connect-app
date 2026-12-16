@@ -39,6 +39,17 @@ fn lock(name: &str) -> bool {
 #[cfg(not(windows))]
 fn first_copy() -> bool { TcpListener::bind(("127.0.0.1", PORT)).is_ok() }
 
+/// The app has no console, so a failure to start would otherwise show nothing at all.
+#[cfg(windows)]
+pub fn alert(text: &str) {
+    #[link(name = "user32")]
+    extern "system" { fn MessageBoxW(owner: isize, text: *const u16, caption: *const u16, kind: u32) -> i32; }
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    unsafe { MessageBoxW(0, wide(text).as_ptr(), wide("Techomato Connect").as_ptr(), 0x10) }; // 0x10 = the error icon
+}
+#[cfg(not(windows))]
+pub fn alert(text: &str) { eprintln!("{text}"); }
+
 /// The tray icon with "Open" and "Quit"; a click on the icon opens the window.
 pub fn tray(icon: &eframe::egui::IconData, send: impl Fn(Cmd) + Send + Sync + Clone + 'static) -> Option<TrayIcon> {
     let menu = Menu::new();

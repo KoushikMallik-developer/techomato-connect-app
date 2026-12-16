@@ -1820,12 +1820,18 @@ impl eframe::App for App {
     }
 }
 
-/// Draws on the processor, not a graphics card: Windows' software renderer (WARP) is used when there is one,
-/// so the app never wakes a GPU and runs the same on any PC. Any other adapter is only the fallback.
+/// Lower is better. The built-in graphics first, so a laptop's dedicated card stays asleep; Windows' software
+/// renderer (WARP, a `Cpu` adapter) only on a PC with no graphics chip, because drawing on the processor lags.
+fn rank(kind: eframe::wgpu::DeviceType) -> u8 {
+    use eframe::wgpu::DeviceType::*;
+    match kind { IntegratedGpu => 0, DiscreteGpu => 1, VirtualGpu => 2, Other => 3, Cpu => 4 }
+}
+
 fn pick_adapter(adapters: &[eframe::wgpu::Adapter], surface: Option<&eframe::wgpu::Surface<'_>>) -> Result<eframe::wgpu::Adapter, String> {
-    let ok = |a: &&eframe::wgpu::Adapter| surface.is_none_or(|s| a.is_surface_supported(s));
-    adapters.iter().filter(ok).find(|a| a.get_info().device_type == eframe::wgpu::DeviceType::Cpu)
-        .or_else(|| adapters.iter().find(ok)).cloned().ok_or_else(|| "this PC has no graphics adapter that can show the app".to_string())
+    // egui asks for 8192 px textures, so a very old chip that offers less would be picked and then fail to start
+    let ok = |a: &&eframe::wgpu::Adapter| a.limits().max_texture_dimension_2d >= 8192 && surface.is_none_or(|s| a.is_surface_supported(s));
+    adapters.iter().filter(ok).min_by_key(|a| rank(a.get_info().device_type))
+        .cloned().ok_or_else(|| "this PC has no graphics adapter that can show the app".to_string())
 }
 
 fn main() -> eframe::Result {
@@ -1843,7 +1849,7 @@ fn main() -> eframe::Result {
         wgpu_options,
         ..Default::default()
     };
-    eframe::run_native("Techomato Connect", options, Box::new(|cc| {
+    let run = eframe::run_native("Techomato Connect", options, Box::new(|cc| {
         slack::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx);
         theme::Prefs::default().apply(&cc.egui_ctx); // the sign-in page is always Light; the saved theme applies after signing in
@@ -1853,21 +1859,31 @@ fn main() -> eframe::Result {
         app.tray = background::tray(&icon(), send.clone());
         if let Some(listener) = listener { thread::spawn(move || for _ in listener.incoming() { send(background::Cmd::Show) }); }
         Ok(Box::new(app))
-    }))
+    }));
+    if let Err(e) = &run { background::alert(&format!("Techomato Connect could not start.\n\n{e}")) }
+    run
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Needs a Windows PC (WARP ships with it): the adapter the app picks is the software one.
+    #[test]
+    fn built_in_graphics_come_first_and_the_software_renderer_last() {
+        use eframe::wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
+        let order = [IntegratedGpu, DiscreteGpu, VirtualGpu, Other, Cpu].map(rank);
+        assert!(order.windows(2).all(|p| p[0] < p[1]), "{order:?}");
+    }
+
+    /// Needs a Windows PC: the best adapter it has is picked, and on one with no graphics chip that is WARP.
     #[test]
     #[ignore]
-    fn the_app_draws_on_the_cpu() {
+    fn the_app_picks_the_best_adapter() {
         let instance = eframe::wgpu::Instance::default();
         let adapters = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(instance.enumerate_adapters(eframe::wgpu::Backends::all()));
         let a = pick_adapter(&adapters, None).unwrap();
-        assert_eq!(a.get_info().device_type, eframe::wgpu::DeviceType::Cpu, "picked {:?}", a.get_info().name);
+        println!("picked {} ({:?})", a.get_info().name, a.get_info().device_type);
+        assert_eq!(Some(rank(a.get_info().device_type)), adapters.iter().map(|a| rank(a.get_info().device_type)).min());
     }
 
     #[test]

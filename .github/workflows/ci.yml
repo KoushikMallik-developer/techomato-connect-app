@@ -38,9 +38,9 @@ jobs:
         with:
           workspaces: windows
       - run: cargo test --release
-      # the runner has no GPU, so this also proves the no-GPU case; the grep fails the step if the test is renamed and nothing runs
+      # the runner has no GPU, so this proves such a PC still gets an adapter; the grep fails the step if the test is renamed and nothing runs
       - run: |
-          cargo test --release -- --ignored the_app_draws_on_the_cpu | tee cpu-test.log && grep -q "test result: ok. 1 passed" cpu-test.log
+          cargo test --release -- --ignored the_app_picks_the_best_adapter | tee cpu-test.log && grep -q "test result: ok. 1 passed" cpu-test.log
       - run: cargo build --release
       - run: choco install innosetup -y --no-progress && MSYS_NO_PATHCONV=1 iscc /DAppVersion=0.0.0 installer.iss # same argument as the release, so it is tested on every push
       - uses: actions/cache@v4
