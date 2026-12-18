@@ -39,6 +39,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
     implementation("com.google.firebase:firebase-messaging") // notifications while the app is closed
+    implementation("androidx.fragment:fragment:1.8.9") // Firebase brings 1.1.0, which the release build rejects
     implementation("io.livekit:livekit-android:2.32.0") // huddle audio, camera and screen share
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1") // the Keystore only exists on a device or emulator
