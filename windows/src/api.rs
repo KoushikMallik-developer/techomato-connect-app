@@ -212,6 +212,7 @@ pub enum Live {
     Scheduled,
     Groups,
     Reminder(Message), // a reminder of mine went off
+    Nudge(Message), // an @mention of me, or a reply in a thread I follow
     HuddleUpdated { conversation: i64, users: Vec<i64> },
     HuddleRing { conversation: i64, from: i64 },
     HuddleDeclined { conversation: i64, user: i64 },
@@ -465,6 +466,7 @@ pub fn parse_live(text: &str) -> Option<Live> {
     let message = || serde_json::from_value::<Message>(v["message"].clone()).ok();
     match v["type"].as_str()? {
         "message.created" => message().map(Live::Created),
+        "mention" | "thread.reply" => message().map(Live::Nudge),
         "message.updated" | "message.deleted" | "thread.updated" => message().map(Live::Changed),
         t @ ("reaction.added" | "reaction.removed") => Some(Live::Reacted {
             message: v["messageId"].as_i64()?, emoji: v["emoji"].as_str()?.into(), user: v["userId"].as_i64()?, added: t == "reaction.added",

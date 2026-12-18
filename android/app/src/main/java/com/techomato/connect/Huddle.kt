@@ -47,7 +47,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
 /** How long a call rings, as on the web. */
-private const val RING_MS = 30_000L
 
 /** Starts a huddle after asking for the microphone; a refusal still lets you listen. */
 @Composable

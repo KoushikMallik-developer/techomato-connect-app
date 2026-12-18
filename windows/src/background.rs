@@ -90,6 +90,21 @@ pub fn tuck(frame: &eframe::Frame, away: bool) {
 #[cfg(not(windows))]
 pub fn tuck(_: &eframe::Frame, _: bool) {}
 
+/// Plays Windows' own ringtone round and round while `on`.
+#[cfg(windows)]
+pub fn ring(on: bool) {
+    #[link(name = "winmm")]
+    unsafe extern "system" { fn PlaySoundW(sound: *const u16, module: *mut std::ffi::c_void, flags: u32) -> i32; }
+    static RINGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if RINGING.swap(on, std::sync::atomic::Ordering::Relaxed) == on { return }
+    let file: Vec<u16> = format!("{}\\Media\\Ring01.wav\0", std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())).encode_utf16().collect();
+    const ASYNC_LOOP_FILE: u32 = 0x1 | 0x8 | 0x0002_0000;
+    // SAFETY: the path is a NUL-terminated UTF-16 string that lives to the end of the call; a null name stops the sound.
+    unsafe { PlaySoundW(if on { file.as_ptr() } else { std::ptr::null() }, std::ptr::null_mut(), if on { ASYNC_LOOP_FILE } else { 0 }) };
+}
+#[cfg(not(windows))]
+pub fn ring(_: bool) {}
+
 #[cfg(all(test, windows))]
 mod tests {
     #[test]

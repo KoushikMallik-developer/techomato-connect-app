@@ -24,17 +24,6 @@ class ApiTest {
         assertEquals(Plan.Unread, plan(known = true, mine = false, isOpen = false))
     }
 
-    @Test fun aHuddleStartPingsOnlyWhenIShouldHearIt() {
-        fun m(kind: String = "huddle_started", user: Long = 2) = Message(1, 5, user, "Asha started a huddle", "2026-01-01T00:00:00Z", null, false, kind)
-        fun c(muted: Boolean = false, notify: String = "mentions") = Conversation(5, "channel", "general", listOf(1, 2), 0, muted, notify)
-        assertTrue(pingsForHuddle(m(), c(), 1, foreground = false)) // even when the channel is "mentions only"
-        assertFalse(pingsForHuddle(m(), c(), 1, foreground = true)) // I am looking at the app
-        assertFalse(pingsForHuddle(m(), c(muted = true), 1, false))
-        assertFalse(pingsForHuddle(m(), c(notify = "nothing"), 1, false))
-        assertFalse(pingsForHuddle(m(user = 1), c(), 1, false)) // my own
-        assertFalse(pingsForHuddle(m(kind = "huddle_ended"), c(), 1, false))
-    }
-
     @Test fun onlyARejectedSessionIsForgotten() {
         assertTrue(shouldForget(ApiError("Not signed in", 401)))
         assertFalse(shouldForget(ApiError("Bad gateway", 502)))
@@ -268,49 +257,14 @@ class ThemeTest {
         val without = parseMessage(org.json.JSONObject("{" + base + "}"))
         assertTrue(without.replyUserIds.isEmpty()); assertNull(without.preview)
     }
-    @Test fun aStartRequestOpensAConnectionOnlyWhenNoneIsOpenOrWaiting() {
-        assertTrue(shouldConnect(open = false, retryWaiting = false, appConnected = false))
-        assertFalse(shouldConnect(open = true, retryWaiting = false, appConnected = false))
-        assertFalse(shouldConnect(open = false, retryWaiting = true, appConnected = false)) // a second loop would double every event
-        assertFalse(shouldConnect(open = false, retryWaiting = false, appConnected = true)) // the app's own connection is enough
-    }
-
-    @Test fun exactlyOneSideShowsAMessageNotification() {
-        assertEquals(Notifier.None, notifier(appConnected = true, onScreen = true)) // the screen shows it
-        assertEquals(Notifier.None, notifier(appConnected = false, onScreen = true))
-        assertEquals(Notifier.App, notifier(appConnected = true, onScreen = false)) // alive but hidden: the app holds the connection
-        assertEquals(Notifier.Service, notifier(appConnected = false, onScreen = false)) // gone: the service does
-    }
-
-    @Test fun aLiveEventNotifiesOnlyWhenThePersonWouldWantIt() {
-        val people = mapOf(1L to "Ana", 2L to "Ben")
-        fun conv(id: Long, kind: String = "channel", notify: String = "mentions", muted: Boolean = false) =
-            Conversation(id, kind, if (kind == "channel") "general" else null, listOf(1, 2), 0, muted, notify)
-        val all = listOf(conv(5), conv(6, "dm", "all"), conv(7, notify = "all"), conv(8, muted = true, notify = "all"), conv(9, notify = "nothing"))
-        fun msg(conv: Long, body: String = "lunch?", user: Long = 2, parent: Long? = null, kind: String = "message", also: Boolean = false) =
-            Message(40 + conv, conv, user, body, "2026-01-01T00:00:00Z", parent, false, kind, alsoInChannel = also)
-        fun note(e: Live, paused: Boolean = false) = liveNote(e, all, people, 1, paused)
-        // a DM or an "all" channel notifies for a new message; a "mentions" channel waits for the Mention event
-        assertEquals(Note(NoteKind.Message, "Ben", "lunch?", 46, 6), note(Live.Created(msg(6))))
-        assertEquals(Note(NoteKind.Message, "# general", "Ben: lunch?", 47, 7), note(Live.Created(msg(7))))
-        assertNull(note(Live.Created(msg(5))))
-        assertEquals(Note(NoteKind.Message, "# general", "Ben: lunch?", 45, 5), note(Live.Mention(msg(5))))
-        assertEquals("Ben: hi @Ana and @here", note(Live.Mention(msg(5, "hi <@1> and <!here>")))!!.text) // mentions read as names
-        // never for my own words, in a muted or silent conversation, a deleted message, a huddle line that is not a start, or while paused
-        assertNull(note(Live.Created(msg(6, user = 1))))
-        assertNull(note(Live.Created(msg(8)))); assertNull(note(Live.Mention(msg(8)))); assertNull(note(Live.Mention(msg(9))))
-        assertNull(note(Live.Created(msg(6, kind = "huddle_ended"))))
-        assertNull(note(Live.Created(msg(6)), paused = true))
-        // a thread reply is for followers (the ThreadReply event), unless it also went to the channel
-        assertNull(note(Live.Created(msg(7, parent = 3))))
-        assertEquals(46L + 1, note(Live.ThreadReply(msg(7, parent = 3)))!!.id.toLong())
-        assertEquals(47, note(Live.Created(msg(7, parent = 3, also = true)))!!.id)
-        // a huddle start rings through "mentions" but not mute; a DM ring and a reminder always come
-        assertEquals(NoteKind.Huddle, note(Live.Created(msg(5, "Ben started a huddle", kind = "huddle_started")))!!.kind)
-        assertNull(note(Live.Created(msg(8, "Ben started a huddle", kind = "huddle_started"))))
-        assertEquals(Note(NoteKind.Ring, "Incoming huddle", "Ben is calling you", 6, 6), note(Live.HuddleRing(6, 2)))
-        assertEquals(NoteKind.Reminder, note(Live.ReminderWent(msg(8)))!!.kind)
-        assertNull(note(Live.Presence(2, "online")))
+    @Test fun aPushBecomesANoteAndStillNotifiesWithoutNetwork() {
+        val data = mapOf("type" to "message", "conversationId" to "5", "messageId" to "46")
+        assertEquals(Note("message", "# general", "Ben: lunch?", 46, 5), noteFor(data) { "# general" to "Ben: lunch?" })
+        assertEquals(Note("message", "Techomato Connect", "You have a new notification", 46, 5), noteFor(data) { throw java.io.IOException() })
+        assertNull(noteFor(data) { throw ApiError("gone", 404) })
+        assertNull(noteFor(data) { throw ApiError("Not signed in", 401) })
+        assertEquals(5, noteFor(mapOf("type" to "ring", "conversationId" to "5", "fromUserId" to "2")) { "Incoming huddle" to "Ben is calling you" }!!.id)
+        assertNull(noteFor(mapOf("type" to "message")) { "x" to "y" })
     }
 
     @Test fun offersOnlyANewerReleaseThatHasItsApk() {
@@ -321,7 +275,5 @@ class ThemeTest {
         assertNull(Updates.pick(release("v1.0.0", apk), "1.0.0")) // already on it
         assertTrue(Updates.newer("0.9.0", "0.10.0")) // text order would say 0.10 < 0.9
         assertFalse(Updates.newer("1.2.3", "garbage"))
-        assertTrue(Updates.trusted("https://github.com/${Updates.REPO}/releases/download/v1.0.0/a.apk"))
-        assertFalse(Updates.trusted("https://evil.example/${Updates.REPO}/releases/download/v1.0.0/a.apk"))
     }
 }

@@ -18,6 +18,9 @@ class HuddleService : Service() {
         val note = Notification.Builder(this, "huddle-running")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle("Huddle in progress").setOngoing(true).build()
         startForeground(7, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        Visible.inCall = true
         return START_NOT_STICKY
     }
+
+    override fun onDestroy() { Visible.inCall = false }
 }

@@ -45,8 +45,9 @@ export default function App() {
         </div>
       </main>
     );
+  if (hash === "#/download") return <Download />; // signed in too: the Android app sends people here to update
   if (user === undefined) return <p className="center">Loading…</p>;
   // Signed out: the front page at the plain address; sign-in at #/signin, and for a link into the app (#/c/12).
-  if (user === null) return hash === "#/download" ? <Download /> : hash === "" || hash === "#/" ? <Landing /> : <SignIn onSignedIn={load} />; // /me adds isAdmin and features the sign-in reply lacks
+  if (user === null) return hash === "" || hash === "#/" ? <Landing /> : <SignIn onSignedIn={load} />; // /me adds isAdmin and features the sign-in reply lacks
   return <Workspace user={user} onSignedOut={() => { location.hash = "#/signin"; setUser(null); }} />;
 }

@@ -61,6 +61,14 @@ jobs:
           echo "$KEYSTORE" | base64 -di > "$RUNNER_TEMP/release.jks"
           echo "RELEASE_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
 
+      # without this file the app builds but is never notified while closed, so a release must not go out without it
+      - name: Firebase file for push notifications
+        env:
+          GOOGLE_SERVICES: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          [ -n "$GOOGLE_SERVICES" ] || { echo "::error::Add the GOOGLE_SERVICES_JSON_BASE64 secret first"; exit 1; }
+          echo "$GOOGLE_SERVICES" | base64 -di > android/app/google-services.json
+
       # Android only installs an update with a higher number: 1.2.3 becomes 1002003, so it follows the tag and not a run counter
       - name: Version number from the tag
         run: |

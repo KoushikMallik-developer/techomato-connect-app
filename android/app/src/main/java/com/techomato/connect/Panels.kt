@@ -99,8 +99,9 @@ internal fun UpdateDialog(model: ConnectModel) {
     val pal = LocalPal.current
     val close = { model.showUpdate = false }
     val s = model.update
+    val web = LocalUriHandler.current
     Sheet("Software update", close, actions = when (s) {
-        is Updates.State.Available -> { { TextButton(close) { Text("Later") }; Button({ model.installUpdate() }) { Text("Update") } } }
+        is Updates.State.Available -> { { TextButton(close) { Text("Later") }; Button({ close(); runCatching { web.openUri(Updates.DOWNLOAD_PAGE) } }) { Text("Download") } } }
         is Updates.State.Failed -> { { TextButton(close) { Text("Close") }; TextButton({ model.checkUpdate(true) }) { Text("Try again") } } }
         is Updates.State.UpToDate -> { { TextButton(close) { Text("Close") } } }
         else -> null
@@ -108,14 +109,14 @@ internal fun UpdateDialog(model: ConnectModel) {
         when (s) {
             is Updates.State.Available -> {
                 Text("Version ${s.found.version} is available", fontWeight = FontWeight.Bold, color = pal.text)
-                Text("You have ${model.version}. Android asks you to confirm the install.", Modifier.padding(top = 4.dp), color = pal.muted)
+                Text("You have ${model.version}. Download the new one from connect.techomato.com and install it over this one.", Modifier.padding(top = 4.dp), color = pal.muted)
                 if (s.found.notes.isNotBlank()) Text(s.found.notes.trim(), Modifier.padding(top = 12.dp), color = pal.text)
             }
             is Updates.State.UpToDate -> Text("Techomato Connect ${model.version} is the latest version.", color = pal.text)
             is Updates.State.Failed -> Text(s.message, color = pal.errorText)
             else -> Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                Text(if (s is Updates.State.Downloading) "Downloading the update…" else "Checking for updates…", Modifier.padding(start = 12.dp), color = pal.text)
+                Text("Checking for updates…", Modifier.padding(start = 12.dp), color = pal.text)
             }
         }
     }

@@ -2,18 +2,19 @@ package com.techomato.connect
 
 import org.json.JSONObject
 
-/** Finding a newer release on GitHub. This is the pure part; the network and the install are in [ConnectModel]. */
+/** Finding a newer release on GitHub. This is the pure part; the network is in [ConnectModel]. The person downloads it from the web. */
 object Updates {
     const val REPO = "KoushikMallik-developer/techomato-connect-app"
 
-    class Found(val version: String, val notes: String, val url: String)
+    const val DOWNLOAD_PAGE = "https://connect.techomato.com/#/download"
+
+    class Found(val version: String, val notes: String)
 
     sealed interface State {
         data object Idle : State
         data object Checking : State
         data object UpToDate : State
         class Available(val found: Found) : State
-        data object Downloading : State
         class Failed(val message: String) : State
     }
 
@@ -37,11 +38,8 @@ object Updates {
         val assets = r.optJSONArray("assets") ?: return null
         for (i in 0 until assets.length()) {
             val a = assets.getJSONObject(i)
-            if (a.getString("name").endsWith(".apk")) return Found(tag.removePrefix("v"), if (r.isNull("body")) "" else r.getString("body"), a.getString("browser_download_url"))
+            if (a.getString("name").endsWith(".apk")) return Found(tag.removePrefix("v"), if (r.isNull("body")) "" else r.getString("body"))
         }
         return null
     }
-
-    /** Only files of this repository's releases are installed. */
-    fun trusted(url: String) = url.startsWith("https://github.com/$REPO/releases/download/")
 }

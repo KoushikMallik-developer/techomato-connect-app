@@ -129,8 +129,8 @@ import java.time.format.DateTimeFormatter
 class MainActivity : ComponentActivity() {
     private val model by viewModels<ConnectModel>()
 
-    override fun onStart() { super.onStart(); model.foreground = true; Visible.on = true }
-    override fun onStop() { super.onStop(); model.foreground = false; Visible.on = false }
+    override fun onStart() { super.onStart(); Visible.on = true }
+    override fun onStop() { super.onStop(); Visible.on = false }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); tapped(intent) }
 
@@ -374,13 +374,6 @@ private fun BottomTabs(model: ConnectModel, hub: Hub, onHome: () -> Unit, onDms:
                     DropdownMenuItem({ Text(if (model.me?.awayManual == true) "Set yourself as active" else "Set yourself as away") }, { more = false; model.setAway(model.me?.awayManual != true) })
                     DropdownMenuItem({ Text("Check for updates (${model.version})") }, { more = false; model.checkUpdate(true) })
                     DropdownMenuItem({ Text(if (paused) "Resume notifications" else "Pause notifications") }, { more = false; if (paused) model.pauseNotifications(null) else pausing = true })
-                    // phones that close background apps need this allowed, or the connection that carries notifications is cut
-                    val ctx = androidx.compose.ui.platform.LocalContext.current
-                    if (!ctx.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName))
-                        DropdownMenuItem({ Text("Allow background activity") }, { more = false; ctx.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:${ctx.packageName}"))) })
-                    // Android insists on a notification for the background connection; only the person can switch that one category off
-                    if (model.notifications)
-                        DropdownMenuItem({ Text("\"Connected\" notification settings") }, { more = false; runCatching { ctx.startActivity(Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName).putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, "connection")) } })
                     DropdownMenuItem({ Text("Sign out (${model.me?.displayName.orEmpty()})") }, { more = false; confirm = true })
                 }
             }

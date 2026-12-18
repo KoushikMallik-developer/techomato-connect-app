@@ -64,6 +64,7 @@ enum Event {
     Groups(Vec<Group>),
     GroupsStale,
     Reminder(Message),
+    Nudge(Message),
     Notice(String),
     Tray(background::Cmd), // from the tray icon, or from a second copy of the app being started
     Updates(Result<Option<update::Found>, String>, bool), // the answer of a check; true when the person asked for it
@@ -117,9 +118,26 @@ fn plan(known: bool, mine: bool, open: bool) -> Plan {
     }
 }
 
-/// A huddle start pings me unless I started it, the conversation is muted or silent, or the window is in front.
-fn pings_for_huddle(kind: &str, mine: bool, muted: bool, notify: &str, focused: bool) -> bool {
-    kind == "huddle_started" && !mine && !muted && notify != "nothing" && !focused
+/// Whether a message is worth a toast: never my own, never muted or silent, never while the window is in front.
+/// `nudge` is an @mention or a followed thread's reply; in an "all" channel the message itself has already been announced.
+fn pings(kind: &str, in_channel: bool, nudge: bool, mine: bool, muted: bool, notify: &str, focused: bool) -> bool {
+    if mine || muted || notify == "nothing" || focused { return false }
+    if nudge { return !(in_channel && notify == "all") }
+    kind == "huddle_started" || (kind == "message" && in_channel && notify == "all")
+}
+
+fn paused(until: Option<&str>) -> bool {
+    until.and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).is_some_and(|t| t > chrono::Utc::now())
+}
+
+/// A Windows notification with its usual sound. An incoming huddle passes `quiet`: the ringtone plays instead.
+fn toast(title: String, body: String, quiet: bool) {
+    thread::spawn(move || {
+        let mut n = notify_rust::Notification::new();
+        n.summary(&title).body(&body);
+        if !quiet { n.sound_name("Default"); } // without a name Windows stays silent
+        let _ = n.show();
+    });
 }
 
 struct Session {
@@ -166,6 +184,8 @@ struct Session {
     huddles: HashMap<i64, Vec<i64>>, // conversation -> who is in its huddle
     call: Option<Call>, // the huddle I am in
     ringing: Option<(i64, i64, Instant)>, // (conversation, caller, since): someone is calling me
+    toasted: i64, // the last message announced: a mention in a thread arrives twice
+    seen: Option<(i64, i64)>, // (conversation, message) to mark as read once the window can be seen
     rail: u8, // 0 Home, 1 DMs: what the sidebar lists
     only_unread: bool, // "All unreads" is on
     view: Option<usize>, // a list (Activity, Later, Threads …, as a `Lists` tab) shown in the middle in place of a conversation
@@ -557,6 +577,26 @@ impl App {
         }
     }
 
+    /// The toast for a message, by the same rules as the other apps.
+    fn announce(&mut self, ctx: &egui::Context, m: &Message, nudge: bool) {
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        let Some(s) = self.session.as_mut() else { return };
+        if !s.prefs.notify || s.toasted == m.id || paused(s.me.paused_until.as_deref()) { return }
+        // shortcut: the first message of a conversation this app has not loaded yet is not announced; reload first if people miss new DMs
+        let Some(c) = s.conversations.iter().find(|c| c.id == m.conversation_id) else { return };
+        if !pings(&m.kind, m.parent_id.is_none() || m.also_in_channel, nudge, m.user_id == s.me.id, c.muted, &c.notify, focused) { return }
+        s.toasted = m.id;
+        let person = |id: i64| s.people.get(&id).cloned().unwrap_or_else(|| "Someone".into());
+        let spans = text::inline(&m.body, &|kind, id| if kind == 'u' { person(id) } else { "group".into() });
+        let mut body: String = spans.iter().map(|span| span.text.as_str()).collect();
+        if body.is_empty() { body = "(a file)".into() }
+        let title = match c.name.as_deref() {
+            Some(name) => { if m.kind == "message" { body = format!("{}: {body}", person(m.user_id)) } format!("# {name}") }
+            None => person(m.user_id),
+        };
+        toast(title, panels::snippet(&body, 140), false);
+    }
+
     fn mark_read(api: &Api, id: i64, last: i64) {
         let api = api.clone();
         thread::spawn(move || { let _ = api.mark_read(id, last); });
@@ -581,6 +621,7 @@ impl App {
                     let ended = live.listen(up, &sock_rx, |e| {
                         let _ = tx.send(match e {
                             Live::Created(m) => Event::Live(m),
+                            Live::Nudge(m) => Event::Nudge(m),
                             Live::Changed(m) => Event::Changed(m),
                             Live::Reacted { message, emoji, user, added } => Event::Reacted { message, emoji, user, added },
                             Live::Pinned { conversation, message, added } => Event::Pinned { conversation, message, added },
@@ -609,7 +650,7 @@ impl App {
                 });
                 self.session = Some(Session {
                     api: api.clone(), me, conversations: vec![], people: HashMap::new(),
-                    update: update::Status::Idle, next_update_check: Instant::now(), users: HashMap::new(), presence: HashMap::new(), photo_ver: HashMap::new(), open: None, messages: HashMap::new(), attach: HashMap::new(), uploading: HashSet::new(), typing: HashMap::new(), typed_at: None, socket: sock_tx, images: HashMap::new(), thread: None, replies: vec![], thread_draft: String::new(), editing: None, edit_text: String::new(), deleting: None, pinned: HashMap::new(), saved: HashSet::new(), older: HashMap::new(), divider: None, drafts: HashMap::new(), online: true, reloading: false, reload_again: false, dialog: None, details: false, topic_edit: (0, String::new()), bookmarks: HashMap::new(), pin_msgs: HashMap::new(), lists: Lists::default(), sections: vec![], groups: None, prefs: theme::Prefs::load(), huddles: HashMap::new(), call: None, ringing: None, rail: 0, only_unread: false, view: None, closed: HashSet::new(),
+                    update: update::Status::Idle, next_update_check: Instant::now(), users: HashMap::new(), presence: HashMap::new(), photo_ver: HashMap::new(), open: None, messages: HashMap::new(), attach: HashMap::new(), uploading: HashSet::new(), typing: HashMap::new(), typed_at: None, socket: sock_tx, images: HashMap::new(), thread: None, replies: vec![], thread_draft: String::new(), editing: None, edit_text: String::new(), deleting: None, pinned: HashMap::new(), saved: HashSet::new(), older: HashMap::new(), divider: None, drafts: HashMap::new(), online: true, reloading: false, reload_again: false, dialog: None, details: false, topic_edit: (0, String::new()), bookmarks: HashMap::new(), pin_msgs: HashMap::new(), lists: Lists::default(), sections: vec![], groups: None, prefs: theme::Prefs::load(), huddles: HashMap::new(), call: None, ringing: None, toasted: 0, seen: None, rail: 0, only_unread: false, view: None, closed: HashSet::new(),
                 });
                 if let Some(s) = self.session.as_ref() { s.prefs.apply(ctx) }
                 let saved = api.clone();
@@ -639,7 +680,7 @@ impl App {
                 if let Some(id) = first { self.open(ctx, id) }
             }
             Event::History(id, m) => if let Some(s) = self.session.as_mut() {
-                if let (true, Some(last)) = (s.open == Some(id), m.last()) { Self::mark_read(&s.api, id, last.id) }
+                if let (true, Some(last)) = (s.open == Some(id), m.last()) { s.seen = Some((id, last.id)) }
                 s.older.insert(id, m.len() >= PAGE);
                 s.messages.insert(id, m);
             },
@@ -649,19 +690,12 @@ impl App {
                 m.retain(|x| !list.iter().any(|y| y.id == x.id));
                 list.splice(0..0, m);
             },
-            Event::Live(m) => if let Some(s) = self.session.as_mut() {
+            Event::Nudge(m) => self.announce(ctx, &m, true),
+            Event::Live(m) => { self.announce(ctx, &m, false); if let Some(s) = self.session.as_mut() {
                 if let (Some(parent), false) = (m.parent_id, m.also_in_channel) {
                     // a thread reply belongs in the open thread, not in the channel
                     if s.thread.as_ref().map(|t| t.id) == Some(parent) && !s.replies.iter().any(|r| r.id == m.id) { s.replies.push(m) }
                     return;
-                }
-                let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-                if let Some(c) = s.conversations.iter().find(|c| c.id == m.conversation_id) {
-                    if s.prefs.notify && pings_for_huddle(&m.kind, m.user_id == s.me.id, c.muted, &c.notify, focused) {
-                        let title = c.name.as_deref().map_or("Direct message".to_string(), |n| format!("# {n}"));
-                        let body = m.body.clone();
-                        thread::spawn(move || { let _ = notify_rust::Notification::new().summary(&title).body(&body).show(); });
-                    }
                 }
                 let plan = plan(s.conversations.iter().any(|c| c.id == m.conversation_id), m.user_id == s.me.id, s.open == Some(m.conversation_id));
                 if plan == Plan::Reload {
@@ -670,13 +704,13 @@ impl App {
                     return;
                 }
                 match plan {
-                    Plan::MarkRead => Self::mark_read(&s.api, m.conversation_id, m.id),
+                    Plan::MarkRead => s.seen = Some((m.conversation_id, m.id)),
                     Plan::Unread => if let Some(c) = s.conversations.iter_mut().find(|c| c.id == m.conversation_id) { c.unread += 1 },
                     _ => {}
                 }
                 let list = s.messages.entry(m.conversation_id).or_default();
                 if !list.iter().any(|x| x.id == m.id) { list.push(m) }
-            },
+            } },
             Event::Changed(m) => if let Some(s) = self.session.as_mut() {
                 for x in s.messages.get_mut(&m.conversation_id).into_iter().flatten().chain(s.replies.iter_mut()).filter(|x| x.id == m.id) { *x = m.clone() }
                 if s.thread.as_ref().map(|t| t.id) == Some(m.id) { s.thread = Some(m) }
@@ -734,7 +768,7 @@ impl App {
                 let body = panels::snippet(&m.body, 140);
                 self.notice = format!("Reminder: {body}");
                 if self.session.as_ref().is_some_and(|s| s.prefs.notify) {
-                    thread::spawn(move || { let _ = notify_rust::Notification::new().summary("Reminder").body(&body).show(); });
+                    toast("Reminder".into(), body, false);
                 }
                 self.handle(ctx, Event::ListsStale);
             }
@@ -758,7 +792,7 @@ impl App {
                     s.ringing = Some((conversation, from, Instant::now()));
                     if s.prefs.notify {
                         let who = s.people.get(&from).cloned().unwrap_or_else(|| "Someone".into());
-                        thread::spawn(move || { let _ = notify_rust::Notification::new().summary("Incoming huddle").body(&format!("{who} is calling you")).show(); });
+                        toast("Incoming huddle".into(), format!("{who} is calling you"), true);
                     }
                 }
             },
@@ -1144,11 +1178,8 @@ impl App {
                 });
             });
         }
-        let mut beat = false;
         if let Some(call) = s.call.as_mut() {
-            ctx.request_repaint_after(Duration::from_millis(500));
             if let Some(cmd) = call.cmd.as_ref().filter(|_| call.watching != call.stage.open) { call.watching = call.stage.open; let _ = cmd.send(huddle::Cmd::Watch(call.watching)); } // retried until the connection exists
-            if call.cmd.is_some() && call.beat.elapsed() > BEAT { call.beat = Instant::now(); beat = true }
         }
         let mut open_stage = false;
         if let Some(call) = s.call.as_ref().filter(|c| !c.stage.open) { // an open stage has its own controls
@@ -1177,18 +1208,15 @@ impl App {
             });
         }
         if open_stage { if let Some(c) = s.call.as_mut() { c.stage.toggle() } }
-        if let Some((conversation, from, since)) = s.ringing {
-            if since.elapsed() > RING { s.ringing = None } else {
-                ctx.request_repaint_after(Duration::from_secs(1));
-                egui::Window::new("Incoming huddle").collapsible(false).resizable(false).anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0]).show(ctx, |ui| {
-                    ui.label(format!("{} is calling you", s.people.get(&from).map_or("Someone", |n| n.as_str())));
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(s.call.is_none(), theme::primary(ctx, "Join")).clicked() { gos.push(Go::AcceptRing(conversation)) }
-                        if ui.button("Decline").clicked() { gos.push(Go::DeclineRing(conversation)) }
-                    });
-                    if s.call.is_some() { ui.weak("Leave your current huddle first."); }
+        if let Some((conversation, from, _)) = s.ringing {
+            egui::Window::new("Incoming huddle").collapsible(false).resizable(false).anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0]).show(ctx, |ui| {
+                ui.label(format!("{} is calling you", s.people.get(&from).map_or("Someone", |n| n.as_str())));
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(s.call.is_none(), theme::primary(ctx, "Join")).clicked() { gos.push(Go::AcceptRing(conversation)) }
+                    if ui.button("Decline").clicked() { gos.push(Go::DeclineRing(conversation)) }
                 });
-            }
+                if s.call.is_some() { ui.weak("Leave your current huddle first."); }
+            });
         }
         let stage_rect = ui.available_rect_before_wrap(); // the whole conversation, composer included
         egui::Panel::bottom("composer").frame(egui::Frame::new().fill(pal.bg).inner_margin(egui::Margin { left: 20, right: 20, top: 6, bottom: 14 })).show_animated_inside(ui, s.view.is_none() && !matches!(s.dialog, Some(Dialog::Search { .. })), |ui| {
@@ -1469,12 +1497,6 @@ impl App {
             }
         }
         if close_thread { if let Some(s) = self.session.as_mut() { s.thread = None; s.replies.clear() } }
-        if beat {
-            if let Some(s) = self.session.as_ref().filter(|s| s.call.is_some()) {
-                let (api, id) = (s.api.clone(), s.call.as_ref().unwrap().conversation);
-                thread::spawn(move || { let _ = api.act("POST", &format!("/conversations/{id}/huddle/heartbeat"), None); });
-            }
-        }
         if let Some(s) = self.session.as_mut() {
             let place = s.call.as_ref().and_then(|c| s.conversations.iter().find(|v| v.id == c.conversation)).map(|v| panels::conv_name(v, s.me.id, &s.people)).unwrap_or_default();
             if let Some(call) = s.call.as_mut().filter(|c| c.stage.open) {
@@ -1770,6 +1792,29 @@ fn icon() -> egui::IconData {
 }
 
 impl eframe::App for App {
+    /// ui() is not called while the window is minimised, so whatever must still happen then lives here.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        while let Ok(event) = self.rx.try_recv() { self.handle(ctx, event) }
+        let title = window_title(self.session.as_ref().map_or(0, |s| s.conversations.iter().filter(|c| !c.muted).map(|c| c.unread).sum()));
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+        if let Some(s) = self.session.as_mut() {
+            if s.ringing.is_some_and(|r| r.2.elapsed() > RING) { s.ringing = None }
+            if s.ringing.is_some() { ctx.request_repaint_after(Duration::from_secs(1)) }
+            if let Some(call) = s.call.as_mut() {
+                ctx.request_repaint_after(Duration::from_millis(500));
+                if call.cmd.is_some() && call.beat.elapsed() > BEAT {
+                    call.beat = Instant::now();
+                    let (api, id) = (s.api.clone(), call.conversation);
+                    thread::spawn(move || { let _ = api.act("POST", &format!("/conversations/{id}/huddle/heartbeat"), None); });
+                }
+            }
+        }
+        background::ring(self.session.as_ref().is_some_and(|s| s.ringing.is_some() && s.prefs.notify)); // after everything that can end a ring
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.session.is_none() { theme::Prefs::sign_in_look(&ctx) }
@@ -1805,11 +1850,12 @@ impl eframe::App for App {
                 }
             });
         }
-        while let Ok(event) = self.rx.try_recv() { self.handle(&ctx, event) }
-        let title = window_title(self.session.as_ref().map_or(0, |s| s.conversations.iter().filter(|c| !c.muted).map(|c| c.unread).sum()));
-        if title != self.title {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
-            self.title = title;
+        // ui() only runs while the window can be seen, so only now is the newest message read
+        if let Some(s) = self.session.as_mut() {
+            if let Some((id, last)) = s.seen.take() {
+                for c in s.conversations.iter_mut().filter(|c| c.id == id) { c.unread = 0 } // a reload while minimised counted it as unread
+                Self::mark_read(&s.api, id, last);
+            }
         }
         if self.session.is_some() { self.workspace(ui) } else {
             let (area, pal) = (ui.max_rect(), theme::pal(ui.visuals().dark_mode));
@@ -1907,14 +1953,28 @@ mod tests {
     }
 
     #[test]
-    fn a_huddle_start_pings_only_when_i_should_hear_it() {
-        assert!(pings_for_huddle("huddle_started", false, false, "mentions", false));
-        assert!(!pings_for_huddle("huddle_started", false, false, "mentions", true)); // window in front
-        assert!(!pings_for_huddle("huddle_started", true, false, "all", false)); // my own
-        assert!(!pings_for_huddle("huddle_started", false, true, "all", false)); // muted
-        assert!(!pings_for_huddle("huddle_started", false, false, "nothing", false));
-        assert!(!pings_for_huddle("huddle_ended", false, false, "all", false));
-        assert!(!pings_for_huddle("", false, false, "all", false));
+    fn events_are_read_without_drawing_the_window() {
+        let mut app = App::new(None, false);
+        app.tx.send(Event::Notice("hello".into())).unwrap();
+        eframe::App::logic(&mut app, &egui::Context::default(), &mut eframe::Frame::_new_kittest());
+        assert_eq!(app.notice, "hello");
+    }
+
+    #[test]
+    fn a_message_pings_only_when_i_should_hear_it() {
+        assert!(pings("huddle_started", true, false, false, false, "mentions", false));
+        assert!(!pings("huddle_started", true, false, false, false, "mentions", true)); // window in front
+        assert!(!pings("huddle_started", true, false, true, false, "all", false)); // my own
+        assert!(!pings("huddle_started", true, false, false, true, "all", false)); // muted
+        assert!(!pings("huddle_ended", true, false, false, false, "all", false));
+        assert!(pings("message", true, false, false, false, "all", false)); // a DM
+        assert!(!pings("message", true, false, false, false, "mentions", false)); // waits for the mention
+        assert!(!pings("message", false, false, false, false, "all", false)); // a thread reply is for followers
+        assert!(pings("message", true, true, false, false, "mentions", false)); // mentioned
+        assert!(!pings("message", true, true, false, false, "all", false)); // already announced
+        assert!(pings("message", false, true, false, false, "all", false)); // a followed thread
+        assert!(!pings("message", true, true, false, false, "nothing", false));
+        assert!(paused(Some("2099-01-01T00:00:00Z")) && !paused(Some("2000-01-01T00:00:00Z")) && !paused(None));
     }
 
     fn msg(id: i64, parent: Option<i64>, also: bool, body: &str) -> Message {

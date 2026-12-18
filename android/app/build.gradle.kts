@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Push needs the Firebase project's file, which is not in the repo; without it the app builds, with no push.
+if (file("google-services.json").exists()) apply(plugin = "com.google.gms.google-services")
+
 android {
     namespace = "com.techomato.connect"
     compileSdk { version = release(37) { minorApiLevel = 1 } }
@@ -34,6 +37,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
+    implementation("com.google.firebase:firebase-messaging") // notifications while the app is closed
     implementation("io.livekit:livekit-android:2.32.0") // huddle audio, camera and screen share
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1") // the Keystore only exists on a device or emulator

@@ -7,3 +7,5 @@ e2e/*.log
 .env
 .env.*
 !.env.example
+# the Firebase project's file; the release workflow writes it from a secret
+android/app/google-services.json

@@ -143,8 +143,9 @@ class Api(val base: String, private val token: String? = null, private val http:
     private fun request(path: String) = Request.Builder().url(base + path).header("X-Client", "app")
         .apply { token?.let { header("Authorization", "Bearer $it") } }
 
-    private fun call(builder: Request.Builder): String =
-        http.newCall(builder.build()).execute().use { res ->
+    /** [seconds] limits the whole call; 0 leaves only the per-step limits. */
+    private fun call(builder: Request.Builder, seconds: Long = 0): String =
+        http.newCall(builder.build()).apply { timeout().timeout(seconds, TimeUnit.SECONDS) }.execute().use { res ->
             val text = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
                 throw ApiError(runCatching { JSONObject(text).getString("error") }.getOrDefault("Server answered ${res.code}"), res.code)
@@ -162,6 +163,15 @@ class Api(val base: String, private val token: String? = null, private val http:
     }
 
     fun logout() { call(request("/auth/logout").post(json(JSONObject()))) }
+
+    fun registerDevice(token: String) { call(request("/devices").put(json(JSONObject().put("token", token)))) }
+
+    /** The title and text for a push, which carries ids only. */
+    fun note(data: Map<String, String>): Pair<String, String> {
+        val query = listOf("type", "conversationId", "messageId", "fromUserId").mapNotNull { k -> data[k]?.let { "$k=$it" } }.joinToString("&")
+        // a push gets about 20 s in all: give up early enough to still show the plain notification
+        return JSONObject(call(request("/push/note?$query"), seconds = 8)).let { it.getString("title") to it.getString("text") }
+    }
 
     fun me(): User = parseUser(JSONObject(call(request("/me"))))
 
