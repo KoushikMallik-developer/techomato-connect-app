@@ -35,7 +35,7 @@ data class Member(
 )
 
 /** The huddle I am in or joining. */
-class Call(val conversationId: Long, val members: List<Member> = listOf(), val note: String = "", val muted: Boolean = false, val connected: Boolean = false)
+data class Call(val conversationId: Long, val members: List<Member> = listOf(), val note: String = "", val muted: Boolean = false, val connected: Boolean = false, val camera: Boolean = false, val sharing: Boolean = false)
 
 /** What the saved-items-and-activity screen shows; loaded together when it opens. */
 class Lists(val saved: List<Message>, val reminders: List<Reminder>, val scheduled: List<Scheduled>, val threads: List<FollowedThread>, val mentions: List<Message>)
@@ -232,7 +232,7 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
                 if (notifications && Visible.on) notifyCall(getApplication(), "${people[e.fromUserId] ?: "Someone"} is calling you", e.conversationId.toInt(), e.conversationId)
             }
             is Live.HuddleDeclined -> call?.takeIf { it.conversationId == e.conversationId }?.let {
-                call = Call(it.conversationId, it.members, "${people[e.userId] ?: "Someone"} declined", it.muted, it.connected)
+                call = it.copy(note = "${people[e.userId] ?: "Someone"} declined")
             }
             Live.Sections -> loadSections()
             Live.Scheduled -> if (lists != null) loadLists()
@@ -378,8 +378,8 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
 
     fun closeLists() { lists = null }
 
-    /** Joins or starts the huddle in a conversation; with [mic] false (permission refused) you can still listen. */
-    fun startHuddle(conversationId: Long, mic: Boolean) {
+    /** Joins or starts the huddle in a conversation; with [mic] false (permission refused) you can still listen. [video] starts with my camera on. */
+    fun startHuddle(conversationId: Long, mic: Boolean, video: Boolean = false) {
         val session = api ?: return
         if (call != null) return
         call = Call(conversationId)
@@ -390,8 +390,8 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val joined = io { session.huddleJoin(conversationId) }
             val (url, token) = joined.getOrElse { error = it.message ?: "Could not join the huddle"; call = null; return@launch }
-            // A microphone-type service needs the microphone permission (Android 14 throws without it), so a listen-only huddle runs without one.
-            if (mic) app.startForegroundService(android.content.Intent(app, HuddleService::class.java))
+            val camera = video && may(android.Manifest.permission.CAMERA)
+            keepRunning(mic, camera)
             val r = io.livekit.android.LiveKit.create(app)
             room = r
             try {
@@ -399,18 +399,20 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
                 var note = ""
                 if (mic) runCatching { r.localParticipant.setMicrophoneEnabled(true) }.onFailure { note = "Your microphone could not be shared" } else note = "Microphone permission was refused: you can listen only"
                 call = Call(conversationId, listOf(), note, muted = !mic, connected = true)
+                if (video) { setCamera(true); stageOpen = camera } // refused: stay on the chat, where the bar says why
                 var beat = 0
                 while (call?.conversationId == conversationId && room === r) {
                     val local = r.localParticipant
                     val on = local.isMicrophoneEnabled
                     fun video(p: io.livekit.android.room.participant.Participant, source: io.livekit.android.room.track.Track.Source) =
                         p.getTrackPublication(source)?.takeIf { !it.muted }?.track as? io.livekit.android.room.track.VideoTrack
-                    val members = listOf(Member(local.name ?: me?.displayName.orEmpty(), local.isSpeaking && on, !on, true, "me")) +
+                    val members = listOf(Member(local.name ?: me?.displayName.orEmpty(), local.isSpeaking && on, !on, true, "me",
+                        video(local, io.livekit.android.room.track.Track.Source.CAMERA))) + // not my own screen: watching it here would mirror forever
                         r.remoteParticipants.values.map {
                             Member(it.name ?: "Someone", it.isSpeaking, !it.isMicrophoneEnabled, false, it.identity?.value ?: it.name.orEmpty(),
                                 video(it, io.livekit.android.room.track.Track.Source.CAMERA), video(it, io.livekit.android.room.track.Track.Source.SCREEN_SHARE))
                         }
-                    call = call?.let { Call(it.conversationId, members, it.note, !on, true) }
+                    call = call?.copy(members = members, muted = !on, camera = local.isCameraEnabled, sharing = local.isScreenShareEnabled)
                     if (beat++ % 38 == 0 && beat > 1) io { session.act("POST", "/conversations/$conversationId/huddle/heartbeat") } // about every 15 s
                     delay(400)
                 }
@@ -419,6 +421,39 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 leaveCleanup(session, conversationId, r)
             }
+        }
+    }
+
+    /**
+     * Without a foreground service Android cuts the microphone and camera once another app is in front. Each type needs its
+     * permission (Android 14 throws without it), so a listen-only huddle runs without one.
+     */
+    private fun keepRunning(mic: Boolean, camera: Boolean) {
+        val app = getApplication<Application>()
+        if (mic || camera) app.startForegroundService(android.content.Intent(app, HuddleService::class.java).putExtra("camera", camera))
+    }
+
+    private fun may(permission: String) = getApplication<Application>().checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /** Turns my camera on or off. The permission is asked by the button; a refusal is said out loud, not ignored. */
+    fun setCamera(on: Boolean) {
+        val r = room ?: return
+        val refused = "Camera permission was refused. Turn it on in Android settings."
+        val denied = on && !may(android.Manifest.permission.CAMERA)
+        call = call?.let { it.copy(note = (it.note.replace(refused, "").trim() + if (denied) " $refused" else "").trim()) }
+        if (denied) return
+        keepRunning(may(android.Manifest.permission.RECORD_AUDIO), camera = on)
+        viewModelScope.launch {
+            runCatching { r.localParticipant.setCameraEnabled(on) }.onFailure { call = call?.copy(note = "Your camera could not be shared") }
+        }
+    }
+
+    /** Shares my screen with the permission Android just gave ([permission]), or stops sharing when null. */
+    fun shareScreen(permission: android.content.Intent?) {
+        val r = room ?: return
+        viewModelScope.launch {
+            val params = permission?.let { io.livekit.android.room.track.screencapture.ScreenCaptureParams(it, onStop = { shareScreen(null) }) }
+            runCatching { r.localParticipant.setScreenShareEnabled(params != null, params) }.onFailure { call = call?.copy(note = "Your screen could not be shared") }
         }
     }
 
@@ -449,7 +484,7 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
 
     fun muteHuddle(mute: Boolean) {
         val r = room ?: return
-        call = call?.let { Call(it.conversationId, it.members, it.note, mute, it.connected) }
+        call = call?.copy(muted = mute)
         viewModelScope.launch { runCatching { r.localParticipant.setMicrophoneEnabled(!mute) } }
     }
 

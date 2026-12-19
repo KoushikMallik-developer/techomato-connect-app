@@ -83,6 +83,9 @@ pub enum Go {
     SignOut,
     Sure(Box<Go>), // a Go the person has confirmed
     MuteHuddle(bool),
+    CameraHuddle(bool),
+    ShareHuddle(bool),
+    StartVideoHuddle(i64),
     AcceptRing(i64),
     DeclineRing(i64),
 }

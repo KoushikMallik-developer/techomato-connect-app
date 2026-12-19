@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod api;
 mod background;
+mod capture;
 mod huddle;
 mod library;
 mod panels;
@@ -199,6 +200,9 @@ struct Call {
     members: Vec<huddle::Member>,
     note: String,
     muted: bool,
+    camera: bool,  // I am sending it
+    sharing: bool, // my screen
+    video: bool,   // started as a video call: switch the camera on once connected
     beat: Instant, // when I last told the server I am still here
     stage: stage::Stage, // cameras and shared screens
     watching: bool, // what the audio thread was last told: whether the stage is open
@@ -450,10 +454,17 @@ impl App {
             }
             Go::StartHuddle(id) => {
                 if s.call.is_some() { return }
-                s.call = Some(Call { conversation: id, cmd: None, members: vec![], note: String::new(), muted: false, beat: Instant::now(), stage: Default::default(), watching: false });
+                s.call = Some(Call { conversation: id, cmd: None, members: vec![], note: String::new(), muted: false, camera: false, sharing: false, video: false, beat: Instant::now(), stage: Default::default(), watching: false });
                 self.error.clear();
                 self.spawn(ctx, move || Event::HuddleToken(id, api.huddle_join(id)));
             }
+            Go::StartVideoHuddle(id) => {
+                if s.call.is_some() { return }
+                self.go(ctx, Go::StartHuddle(id));
+                if let Some(c) = self.session.as_mut().and_then(|s| s.call.as_mut()) { c.video = true; c.stage.open = true }
+            }
+            Go::CameraHuddle(on) => if let Some(cmd) = s.call.as_ref().and_then(|c| c.cmd.as_ref()) { let _ = cmd.send(huddle::Cmd::Camera(on)); },
+            Go::ShareHuddle(on) => if let Some(cmd) = s.call.as_ref().and_then(|c| c.cmd.as_ref()) { let _ = cmd.send(huddle::Cmd::Share(on)); },
             Go::SignOut => {
                 background::forget();
                 let api = s.api.clone();
@@ -812,7 +823,11 @@ impl App {
                 match result {
                     Ok((url, token)) => {
                         let cmd = huddle::join(url, token, move |m| { let _ = tx.send(Event::HuddleMsg(m)); ctx2.request_repaint(); });
-                        if let Some(c) = s.call.as_mut() { c.cmd = Some(cmd); c.beat = Instant::now() }
+                        if let Some(c) = s.call.as_mut() {
+                            if c.video { let _ = cmd.send(huddle::Cmd::Camera(true)); }
+                            c.cmd = Some(cmd);
+                            c.beat = Instant::now()
+                        }
                     }
                     Err(e) => { s.call = None; self.error = e }
                 }
@@ -820,6 +835,7 @@ impl App {
             Event::HuddleMsg(m) => if let Some(s) = self.session.as_mut() {
                 match m {
                     huddle::Msg::Roster(list) => if let Some(c) = s.call.as_mut() { c.members = list },
+                    huddle::Msg::Sending { camera, screen } => if let Some(c) = s.call.as_mut() { c.camera = camera; c.sharing = screen },
                     huddle::Msg::Note(n) => if let Some(c) = s.call.as_mut() { c.note = n },
                     huddle::Msg::Ended(err) => if let Some(mut c) = s.call.take() {
                         c.stage.leave_full(ctx);
@@ -1197,6 +1213,10 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add(egui::Button::new(egui::RichText::new("Leave").color(egui::Color32::WHITE).strong()).fill(pal.badge)).clicked() { gos.push(Go::LeaveHuddle) }
                         if ui.button(if call.muted { "Unmute" } else { "Mute" }).clicked() { gos.push(Go::MuteHuddle(!call.muted)) }
+                        if !call.members.is_empty() { // a click before the call connects would be lost
+                            if ui.button(if call.sharing { "Stop sharing" } else { "Share screen" }).clicked() { gos.push(Go::ShareHuddle(!call.sharing)) }
+                            if ui.button(if call.camera { "Stop video" } else { "Video" }).clicked() { gos.push(Go::CameraHuddle(!call.camera)) }
+                        }
                         if ui.button(if call.stage.open { "Back to chat" } else { "Open huddle" }).clicked() { open_stage = true }
                     });
                 });
@@ -1353,6 +1373,7 @@ impl App {
                                 slack::paint_icon(ui, "headphones", egui::pos2(r.left() + 10.0 + 8.0, r.center().y), 16.0, ink);
                                 ui.painter().galley(egui::pos2(r.left() + 10.0 + 16.0 + 6.0, r.center().y - text.size().y / 2.0), text, ink);
                                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { gos.push(Go::StartHuddle(cid)) }
+                                if slack::icon_button(ui, "video", 18.0, pal.muted, "Start video call").clicked() { gos.push(Go::StartVideoHuddle(cid)) }
                             }
                             // as the web's .members button: a bordered pill with up to three 24 px tiles (a 2 px page-colour border, 6 px overlap) and the count
                             let shown: Vec<&(i64, String)> = members.iter().take(3).collect();
@@ -1502,10 +1523,10 @@ impl App {
             if let Some(call) = s.call.as_mut().filter(|c| c.stage.open) {
                 let rect = if call.stage.full { ctx.content_rect() } else { stage_rect };
                 let connecting = call.cmd.is_none() || call.members.is_empty();
-                let Call { stage, members, muted, note, .. } = call;
+                let Call { stage, members, muted, camera, sharing, note, .. } = call;
                 egui::Area::new(egui::Id::new("stage")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
                     ui.allocate_rect(rect, egui::Sense::click_and_drag()); // nothing under the stage gets my clicks
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| gos.extend(stage.show(ui, members, *muted, &place, connecting, note)));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| gos.extend(stage.show(ui, members, (*muted, *camera, *sharing), &place, connecting, note)));
                 });
             }
         }
@@ -1823,6 +1844,11 @@ impl eframe::App for App {
         // closing the window keeps the app running in the tray, so messages and huddles still notify; Quit in the tray menu ends it
         if ctx.input(|i| i.viewport().close_requested()) && self.session.is_some() && self.tray.is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            // out of sight: the audio carries on, but my camera and screen must not
+            if let Some(c) = self.session.as_mut().and_then(|s| s.call.as_mut()) {
+                c.video = false;
+                if let Some(cmd) = &c.cmd { let _ = cmd.send(huddle::Cmd::Camera(false)); let _ = cmd.send(huddle::Cmd::Share(false)); }
+            }
             self.home = ctx.input(|i| i.viewport().outer_rect).map(|r| r.min);
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(-32000.0, -32000.0)));
             self.hidden = true;

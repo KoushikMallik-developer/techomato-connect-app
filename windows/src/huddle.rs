@@ -1,8 +1,10 @@
-//! A huddle: joins the LiveKit room, sends the microphone, plays everyone else, shows their cameras and shared screens,
-//! and reports who is in it.
+//! A huddle: joins the LiveKit room, sends the microphone (and the camera or screen when asked), plays everyone else,
+//! shows their cameras and shared screens, and reports who is in it.
+use crate::capture::{self, Capture};
 use livekit::options::TrackPublishOptions;
 use livekit::prelude::*;
 use livekit::webrtc::video_frame::{native::VideoFrameBufferExt, VideoBuffer, VideoFormatType};
+use livekit::webrtc::video_source::RtcVideoSource;
 use livekit::webrtc::video_stream::native::NativeVideoStream;
 use livekit::PlatformAudio;
 use std::{collections::HashMap, sync::atomic::{AtomicBool, Ordering}, sync::mpsc, sync::Arc, time::{Duration, Instant}};
@@ -25,6 +27,8 @@ pub struct Member {
 /// What the person asks of a running huddle.
 pub enum Cmd {
     Mute(bool),
+    Camera(bool),
+    Share(bool), // my screen
     Watch(bool), // whether anyone is looking at the video: when not, frames are not decoded
     Leave,
 }
@@ -34,6 +38,8 @@ pub enum Msg {
     Roster(Vec<Member>),
     Note(String), // e.g. the microphone could not be opened: you can still listen
     Ended(Option<String>), // None: left normally
+    /// What I am sending right now.
+    Sending { camera: bool, screen: bool },
     /// A new picture of someone's camera or shared screen, as RGBA.
     Video { identity: String, who: String, screen: bool, size: [usize; 2], rgba: Vec<u8> },
     /// Their camera or screen was switched off or back on.
@@ -59,20 +65,23 @@ async fn run(url: String, token: String, cmds: mpsc::Receiver<Cmd>, report: Arc<
     // keep `audio` alive for the whole huddle: it owns the microphone and the speakers
     let audio = PlatformAudio::new();
     let mut mic = None;
+    let mut mic_note = String::new(); // why nobody can hear me, if so
     match &audio {
         Ok(a) => {
             let track = LocalAudioTrack::create_audio_track("microphone", a.rtc_source());
             let options = TrackPublishOptions { source: TrackSource::Microphone, ..Default::default() };
             match room.local_participant().publish_track(LocalTrack::Audio(track.clone()), options).await {
                 Ok(_) => mic = Some(track),
-                Err(e) => report(Msg::Note(format!("Your microphone could not be shared: {e}"))),
+                Err(e) => mic_note = format!("Your microphone could not be shared: {e}"),
             }
         }
-        Err(e) => report(Msg::Note(format!("No audio device: {e}"))),
+        Err(e) => mic_note = format!("No audio device: {e}"),
     }
+    report(Msg::Note(mic_note.clone()));
     let mut muted = false;
     let watching = Arc::new(AtomicBool::new(false));
     let mut feeds: HashMap<(String, bool), tokio::task::JoinHandle<()>> = HashMap::new(); // a task per camera or screen being shown
+    let (mut camera, mut screen) = (None, None); // what I am sending
     let mut tick = tokio::time::interval(Duration::from_millis(400));
     loop {
         tokio::select! {
@@ -107,23 +116,58 @@ async fn run(url: String, token: String, cmds: mpsc::Receiver<Cmd>, report: Arc<
                 _ => {}
             },
             _ = tick.tick() => {
+                for (sending, screen) in [(&mut camera, false), (&mut screen, true)] {
+                    if sending.as_ref().is_some_and(|(c, _): &(Capture, TrackSid)| !c.live()) { stop(&room, sending, screen, &report).await } // it failed
+                }
                 loop {
                     match cmds.try_recv() {
                         Ok(Cmd::Mute(m)) => {
                             muted = m;
                             if let Some(t) = &mic { if m { t.mute() } else { t.unmute() } }
                         }
+                        Ok(Cmd::Camera(on)) => if on { start(&room, &mut camera, false, &mic_note, &watching, &report).await } else { stop(&room, &mut camera, false, &report).await },
+                        Ok(Cmd::Share(on)) => if on { start(&room, &mut screen, true, &mic_note, &watching, &report).await } else { stop(&room, &mut screen, true, &report).await },
                         Ok(Cmd::Watch(w)) => watching.store(w, Ordering::Relaxed),
                         Ok(Cmd::Leave) | Err(mpsc::TryRecvError::Disconnected) => { feeds.values().for_each(|t| t.abort()); let _ = room.close().await; drop(audio); return Ok(()) }
                         Err(mpsc::TryRecvError::Empty) => break,
                     }
                 }
                 report(Msg::Roster(roster(&room, muted)));
+                report(Msg::Sending { camera: camera.is_some(), screen: screen.is_some() });
             }
         }
     }
     feeds.values().for_each(|t| t.abort());
     Err("The connection to the huddle was lost".into())
+}
+
+/// Starts sending my camera or my screen, unless it is being sent already.
+async fn start(room: &Room, sending: &mut Option<(Capture, TrackSid)>, screen: bool, mic_note: &str, watching: &Arc<AtomicBool>, report: &Arc<dyn Fn(Msg) + Send + Sync>) {
+    if sending.is_some() { return }
+    report(Msg::Note(mic_note.into())); // drops an old camera error, keeps the microphone warning; sent before the thread can post its own
+    let me = room.local_participant();
+    let (identity, name, watching, preview, failed) = (me.identity().to_string(), me.name(), watching.clone(), report.clone(), report.clone());
+    let capture = capture::start(screen,
+        move |size, rgba| if watching.load(Ordering::Relaxed) { preview(Msg::Video { identity: identity.clone(), who: name.clone(), screen: false, size, rgba }) },
+        move |e| failed(Msg::Note(e)));
+    let track = LocalVideoTrack::create_video_track(if screen { "screen" } else { "camera" }, RtcVideoSource::Native(capture.source.clone()));
+    let source = if screen { TrackSource::Screenshare } else { TrackSource::Camera };
+    let options = TrackPublishOptions { source, simulcast: false, ..Default::default() }; // one size only: easier on this PC
+    match me.publish_track(LocalTrack::Video(track), options).await {
+        Ok(publication) => *sending = Some((capture, publication.sid())),
+        Err(e) => {
+            drop(capture);
+            if !screen { report(Msg::VideoGone { identity: me.identity().to_string(), screen }) } // my own tile
+            report(Msg::Note(format!("Your {} could not be shared: {e}", if screen { "screen" } else { "camera" })));
+        }
+    }
+}
+
+async fn stop(room: &Room, sending: &mut Option<(Capture, TrackSid)>, screen: bool, report: &Arc<dyn Fn(Msg) + Send + Sync>) {
+    let Some((capture, sid)) = sending.take() else { return };
+    drop(capture);
+    let _ = room.local_participant().unpublish_track(&sid).await;
+    if !screen { report(Msg::VideoGone { identity: room.local_participant().identity().to_string(), screen }) } // my own tile
 }
 
 /// One picture as RGBA bytes (shrunk if it is very wide), or None if it cannot be converted.
@@ -175,7 +219,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
-    type Seen = Arc<Mutex<(Vec<Member>, Option<Option<String>>, Vec<String>)>>; // roster, how it ended, notes
+    // roster, how it ended, notes, pictures on show, what I send
+    type Seen = Arc<Mutex<(Vec<Member>, Option<Option<String>>, Vec<String>, std::collections::HashSet<(String, bool)>, (bool, bool))>>;
 
     fn join_as(api: &Api, conv: i64) -> (mpsc::Sender<Cmd>, Seen) {
         let (url, token) = api.huddle_join(conv).unwrap();
@@ -183,7 +228,11 @@ mod tests {
         let s = seen.clone();
         let tx = join(url, token, move |m| match m {
             Msg::Roster(r) => s.lock().unwrap().0 = r,
-            Msg::Note(n) => s.lock().unwrap().2.push(n),
+            Msg::Note(n) if !n.is_empty() => s.lock().unwrap().2.push(n),
+            // only red counts: LiveKit sends black until the first real picture
+            Msg::Video { identity, screen, rgba, .. } if rgba[0] > 200 && rgba[1] < 60 => { s.lock().unwrap().3.insert((identity, screen)); }
+            Msg::VideoGone { identity, screen } => { s.lock().unwrap().3.remove(&(identity, screen)); }
+            Msg::Sending { camera, screen } => s.lock().unwrap().4 = (camera, screen),
             Msg::Ended(e) => s.lock().unwrap().1 = Some(e),
             _ => {}
         });
@@ -210,6 +259,19 @@ mod tests {
         assert!(ana.get::<Vec<crate::api::HuddleInfo>>("/huddles").unwrap().iter().any(|h| h.conversation_id == general && h.user_ids.len() == 2));
 
         let mic_works = ana_seen.lock().unwrap().2.is_empty();
+
+        // camera and screen (plain red pictures in tests): ben gets both, ana only her own camera, and both go away
+        ben_cmd.send(Cmd::Watch(true)).unwrap();
+        ana_cmd.send(Cmd::Watch(true)).unwrap();
+        ana_cmd.send(Cmd::Camera(true)).unwrap();
+        ana_cmd.send(Cmd::Share(true)).unwrap();
+        wait("ben sees ana's camera and screen", 30, || ben_seen.lock().unwrap().3.len() == 2);
+        assert_eq!(ana_seen.lock().unwrap().4, (true, true));
+        assert_eq!(ana_seen.lock().unwrap().3.iter().map(|k| k.1).collect::<Vec<_>>(), [false]);
+        ana_cmd.send(Cmd::Camera(false)).unwrap();
+        ana_cmd.send(Cmd::Share(false)).unwrap();
+        wait("both pictures are gone", 15, || ben_seen.lock().unwrap().3.is_empty() && ana_seen.lock().unwrap().3.is_empty());
+        wait("ana sends nothing", 5, || ana_seen.lock().unwrap().4 == (false, false));
         if mic_works {
             wait("ben sees ana's microphone", 15, || ben_seen.lock().unwrap().0.iter().any(|m| !m.me && !m.muted));
             ana_cmd.send(Cmd::Mute(true)).unwrap();

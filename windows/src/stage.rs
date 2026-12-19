@@ -97,7 +97,7 @@ impl Stage {
     }
 
     /// Draws the stage into `ui` (a panel, or the full-screen overlay) and returns what the person asked for.
-    pub fn show(&mut self, ui: &mut egui::Ui, members: &[Member], muted: bool, place: &str, connecting: bool, note: &str) -> Vec<Go> {
+    pub fn show(&mut self, ui: &mut egui::Ui, members: &[Member], (muted, camera, sharing): (bool, bool, bool), place: &str, connecting: bool, note: &str) -> Vec<Go> {
         let mut gos = vec![];
         let ctx = ui.ctx().clone();
         if self.full && ctx.input(|i| i.key_pressed(egui::Key::Escape)) { self.leave_full(&ctx) }
@@ -172,8 +172,12 @@ impl Stage {
         }
         let bar = Rect::from_min_size(pos2(area.left(), area.bottom() - CONTROLS_H + 8.0), vec2(area.width(), CONTROLS_H - 8.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-            ui.add_space(((bar.width() - 300.0) / 2.0).max(0.0));
+            ui.add_space(((bar.width() - 480.0) / 2.0).max(0.0));
             if ui.button(if muted { "Unmute" } else { "Mute" }).clicked() { gos.push(Go::MuteHuddle(!muted)) }
+            if !connecting { // a click before the call connects would be lost
+                if ui.button(if camera { "Stop video" } else { "Video" }).clicked() { gos.push(Go::CameraHuddle(!camera)) }
+                if ui.button(if sharing { "Stop sharing" } else { "Share screen" }).clicked() { gos.push(Go::ShareHuddle(!sharing)) }
+            }
             if focus.is_none() && ui.button(if self.full { "Exit full screen" } else { "Full screen" }).clicked() { full_toggle = true }
             if ui.add(egui::Button::new(egui::RichText::new("Leave").color(Color32::WHITE).strong()).fill(pal.badge)).clicked() { gos.push(Go::LeaveHuddle) }
         });

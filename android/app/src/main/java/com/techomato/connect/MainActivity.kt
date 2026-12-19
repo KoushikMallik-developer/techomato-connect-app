@@ -1,5 +1,7 @@
 package com.techomato.connect
 
+import androidx.compose.ui.semantics.heading
+import androidx.compose.foundation.layout.BoxWithConstraints
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -153,14 +155,13 @@ class MainActivity : ComponentActivity() {
                 val startHuddle = rememberStartHuddle(model)
                 val wide = LocalConfiguration.current.screenWidthDp >= 600 // tablet or landscape: list and chat side by side
                 val listOnly = false // phones keep the list in a side drawer, so the chat is never under a purple bar
-                val signedOut = model.me == null && !model.restoring // the purple brand header sits under the status bar
                 SideEffect { // light status-bar icons over the purple list, dark ones over white
                     WindowCompat.getInsetsController(window, window.decorView).apply {
-                        isAppearanceLightStatusBars = if (listOnly || signedOut) pal.on.luminance() < 0.5f else !dark // dark icons over a pale bar
+                        isAppearanceLightStatusBars = if (listOnly) pal.on.luminance() < 0.5f else !dark // dark icons over a pale bar
                         isAppearanceLightNavigationBars = !dark // the phone's own setting must not decide this
                     }
                 }
-                Column(Modifier.fillMaxSize().background(if (listOnly) pal.chrome else if (signedOut) pal.chrome else MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding()) {
+                Column(Modifier.fillMaxSize().background(if (listOnly) pal.chrome else MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding()) {
                     if (model.me != null) { LaunchedEffect(model.pendingOpen) { model.pendingOpen?.let { id -> if (model.conversations.any { it.id == id }) { model.open(id); model.notificationOpens++ }; model.pendingOpen = null } }; if (!model.stageOpen) HuddleStrip(model); RingDialog(model, startHuddle); LaunchedEffect(Unit) { model.autoCheckUpdate() }; if (model.showUpdate) UpdateDialog(model) }
                     when {
                         model.me != null && model.stageOpen && model.call != null -> HuddleStage(model)
@@ -250,41 +251,36 @@ private fun SignIn(model: ConnectModel) {
     val ready = !model.busy && email.isNotBlank() && password.isNotEmpty()
     val submit = { if (ready) model.signIn(email, password) }
     val pal = LocalPal.current
-    val field = OutlinedTextFieldDefaults.colors(focusedBorderColor = pal.link, unfocusedBorderColor = pal.field, focusedTextColor = pal.text, unfocusedTextColor = pal.text)
-    Column(Modifier.fillMaxSize().background(pal.bg).verticalScroll(rememberScrollState())) {
-        Column(Modifier.fillMaxWidth().background(pal.chrome).padding(24.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Logo(36.dp)
-                Text("  techomato", color = pal.on, fontWeight = FontWeight.Black, fontSize = 22.sp)
-                Text(" connect", color = pal.on, fontSize = 22.sp)
+    val field = OutlinedTextFieldDefaults.colors(focusedBorderColor = pal.link, unfocusedBorderColor = pal.field, focusedTextColor = pal.text, unfocusedTextColor = pal.text, focusedLabelColor = pal.link, cursorColor = pal.link)
+    val shape = RoundedCornerShape(12.dp)
+    // centred while there is room; with the keyboard up (or on a small phone) it scrolls instead, and the button stays in reach
+    BoxWithConstraints(Modifier.fillMaxSize().background(pal.bg)) {
+        val room = maxHeight
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.widthIn(max = 420.dp).fillMaxWidth().heightIn(min = room).padding(horizontal = 24.dp, vertical = 16.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Logo(64.dp)
+                Text("Sign in to Techomato", Modifier.padding(top = 16.dp).semantics { heading() }, color = pal.text, fontWeight = FontWeight.Black, fontSize = 26.sp, textAlign = TextAlign.Center)
+                Text("Use your email address and mail password.", Modifier.padding(top = 6.dp, bottom = 24.dp), color = pal.muted, fontSize = 15.sp, textAlign = TextAlign.Center)
+                OutlinedTextField(email, { email = it; model.error = "" }, Modifier.fillMaxWidth().semantics { contentType = ContentType.EmailAddress },
+                    label = { Text("Email") }, placeholder = { Text("name@techomato.com") }, singleLine = true, shape = shape, colors = field,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next))
+                OutlinedTextField(password, { password = it; model.error = "" }, Modifier.fillMaxWidth().padding(top = 12.dp).semantics { contentType = ContentType.Password },
+                    label = { Text("Password") }, singleLine = true, shape = shape, colors = field,
+                    visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = { TextButton({ show = !show }, Modifier.semantics { contentDescription = if (show) "Hide password" else "Show password" }) { Text(if (show) "Hide" else "Show", color = pal.link) } },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }))
+                Text(buildAnnotatedString {
+                    withLink(LinkAnnotation.Url("https://email.techomato.com/forgot-password", TextLinkStyles(SpanStyle(color = pal.link)))) { append("Forgot password?") }
+                }, Modifier.align(Alignment.End).padding(top = 12.dp, bottom = 16.dp), fontSize = 14.sp)
+                if (tried && model.error.isNotEmpty()) Text(model.error, Modifier.fillMaxWidth().padding(bottom = 12.dp), color = pal.errorText, textAlign = TextAlign.Center)
+                if (hint && !ready && !model.busy) Text("Enter your email and password.", Modifier.fillMaxWidth().padding(bottom = 12.dp), color = pal.errorText, textAlign = TextAlign.Center)
+                Button({ tried = true; if (ready) submit() else hint = true }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = !model.busy, shape = shape,
+                    colors = ButtonDefaults.buttonColors(containerColor = pal.brand, contentColor = Color.White)) {
+                    Text(if (model.busy) "Signing in…" else "Sign in", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+                Text("Trouble signing in? Ask your Techomato admin.", Modifier.padding(top = 16.dp), color = pal.muted, fontSize = 13.sp, textAlign = TextAlign.Center)
             }
-            Text("Where Techomato talks.", Modifier.padding(top = 24.dp), color = pal.on, fontWeight = FontWeight.Black, fontSize = 32.sp, lineHeight = 38.sp)
-            Text("Techomato's own chat, on servers Techomato runs.", Modifier.padding(top = 8.dp), color = pal.on.copy(alpha = 0.8f), fontSize = 16.sp)
-        }
-        Column(Modifier.padding(24.dp)) {
-            Text("Sign in to Techomato", color = pal.text, fontWeight = FontWeight.Black, fontSize = 26.sp)
-            Text("Use your Techomato email address and mail password.", Modifier.padding(top = 4.dp, bottom = 16.dp), color = pal.muted, fontSize = 15.sp)
-            Text("Email", color = pal.text, fontWeight = FontWeight.Bold)
-            OutlinedTextField(email, { email = it; model.error = "" }, Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp).semantics { contentType = ContentType.EmailAddress },
-                placeholder = { Text("name@techomato.com") }, singleLine = true, shape = RoundedCornerShape(6.dp), colors = field,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next))
-            Text("Password", color = pal.text, fontWeight = FontWeight.Bold)
-            OutlinedTextField(password, { password = it; model.error = "" }, Modifier.fillMaxWidth().padding(top = 4.dp).semantics { contentType = ContentType.Password },
-                singleLine = true, shape = RoundedCornerShape(6.dp), colors = field,
-                visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = { TextButton({ show = !show }, Modifier.semantics { contentDescription = if (show) "Hide password" else "Show password" }) { Text(if (show) "Hide" else "Show", color = pal.link) } },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { submit() }))
-            Text(buildAnnotatedString {
-                withLink(LinkAnnotation.Url("https://email.techomato.com/forgot-password", TextLinkStyles(SpanStyle(color = pal.link)))) { append("Forgot password?") }
-            }, Modifier.padding(top = 10.dp, bottom = 4.dp))
-            if (tried && model.error.isNotEmpty()) Text(model.error, color = pal.errorText, modifier = Modifier.padding(top = 8.dp, bottom = 8.dp))
-            if (hint && !ready && !model.busy) Text("Enter your email and password.", color = pal.errorText, modifier = Modifier.padding(vertical = 8.dp))
-            Button({ tried = true; if (ready) submit() else hint = true }, Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(top = 0.dp), enabled = !model.busy, shape = RoundedCornerShape(6.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = pal.brand, contentColor = Color.White)) {
-                Text(if (model.busy) "Signing in…" else "Sign in", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-            }
-            Text("Trouble signing in? Ask your Techomato admin.", Modifier.padding(top = 12.dp), color = pal.muted, fontSize = 13.sp)
         }
     }
 }
@@ -601,10 +597,13 @@ private fun ColumnScope.Chat(model: ConnectModel, wide: Boolean, onMenu: () -> U
         }
         val active = model.huddles[id].orEmpty().size
         val startHuddle = rememberStartHuddle(model)
-        if (model.call == null) Row(Modifier.heightIn(min = 48.dp).tap(if (active > 0) "Join huddle ($active)" else "Start huddle") { startHuddle(id) }.padding(horizontal = 12.dp),
+        if (model.call == null) Row(Modifier.heightIn(min = 48.dp).tap(if (active > 0) "Join huddle ($active)" else "Start huddle") { startHuddle(id, false) }.padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Ic(R.drawable.ic_headphones, if (active > 0) pal.primary else pal.text, 22.dp)
             if (active > 0) Text(" $active", color = pal.primary, fontWeight = FontWeight.Bold)
+        }
+        if (model.call == null) Box(Modifier.size(48.dp).tap(if (active > 0) "Join with video" else "Start video huddle") { startHuddle(id, true) }, contentAlignment = Alignment.Center) {
+            Ic(R.drawable.ic_video, pal.text, 22.dp)
         }
         Box(Modifier.size(48.dp).tap("Details") { details = true }, contentAlignment = Alignment.Center) { Ic(R.drawable.ic_info, pal.text, 22.dp) }
     }

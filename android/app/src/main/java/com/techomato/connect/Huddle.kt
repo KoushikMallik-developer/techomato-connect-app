@@ -1,7 +1,12 @@
 package com.techomato.connect
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -48,22 +53,42 @@ import kotlinx.coroutines.delay
 
 /** How long a call rings, as on the web. */
 
-/** Starts a huddle after asking for the microphone; a refusal still lets you listen. */
+private fun Context.may(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+/** Starts a huddle (with my camera on for a video one) after asking for what is missing; a refused microphone still lets you listen. */
 @Composable
-internal fun rememberStartHuddle(model: ConnectModel): (Long) -> Unit {
+internal fun rememberStartHuddle(model: ConnectModel): (Long, Boolean) -> Unit {
     val context = LocalContext.current
-    var pending by remember { mutableStateOf<Long?>(null) }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        pending?.let { model.startHuddle(it, granted) }
+    var pending by remember { mutableStateOf<Pair<Long, Boolean>?>(null) }
+    fun start(id: Long, video: Boolean) = model.startHuddle(id, context.may(Manifest.permission.RECORD_AUDIO), video)
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        pending?.let { (id, video) -> start(id, video) }
         pending = null
     }
-    return { id ->
-        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) model.startHuddle(id, true)
-        else { pending = id; ask.launch(Manifest.permission.RECORD_AUDIO) }
+    return { id, video ->
+        val missing = listOfNotNull(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA.takeIf { video }).filterNot { context.may(it) }
+        if (missing.isEmpty()) start(id, video) else { pending = id to video; ask.launch(missing.toTypedArray()) }
     }
 }
 
+/** My camera and my screen, on or off. */
+@Composable
+private fun ShareButtons(model: ConnectModel, call: Call, color: Color = Color.Unspecified) {
+    val context = LocalContext.current
+    val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { model.setCamera(true) } // says so if refused
+    val askScreen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) model.shareScreen(result.data)
+    }
+    TextButton({
+        if (call.camera || context.may(Manifest.permission.CAMERA)) model.setCamera(!call.camera) else askCamera.launch(Manifest.permission.CAMERA)
+    }, enabled = call.connected) { Text(if (call.camera) "Stop video" else "Video", color = color) }
+    TextButton({
+        if (call.sharing) model.shareScreen(null) else askScreen.launch(context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
+    }, enabled = call.connected) { Text(if (call.sharing) "Stop sharing" else "Share screen", color = color) }
+}
+
 /** The bar shown over every screen while I am in a huddle. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HuddleStrip(model: ConnectModel) {
     val call = model.call ?: return
@@ -75,8 +100,9 @@ internal fun HuddleStrip(model: ConnectModel) {
             (if (it.me) "You" else it.name) + if (it.muted) " (muted)" else if (it.speaking) " ●" else ""
         }, style = MaterialTheme.typography.bodySmall, color = if (call.members.any { it.speaking && !it.muted }) pal.primary else MaterialTheme.colorScheme.onSurfaceVariant)
         if (call.note.isNotEmpty()) Text(call.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.Center, itemVerticalAlignment = Alignment.CenterVertically) {
             TextButton({ model.muteHuddle(!call.muted) }, enabled = call.connected) { Text(if (call.muted) "Unmute" else "Mute") }
+            ShareButtons(model, call)
             TextButton({ model.toggleStage() }, enabled = call.connected) { Text("Open huddle") }
             LeaveButton(model)
         }
@@ -101,12 +127,12 @@ private fun tiles(members: List<Member>): List<Tile> =
 
 /** A picture of a camera or shared screen. A screen is never cropped; a camera fills its tile. */
 @Composable
-private fun VideoView(model: ConnectModel, track: VideoTrack, fit: Boolean, modifier: Modifier) {
+private fun VideoView(model: ConnectModel, track: VideoTrack, fit: Boolean, mirror: Boolean, modifier: Modifier) {
     var view by remember { mutableStateOf<TextureViewRenderer?>(null) }
     AndroidView(
         factory = { c -> TextureViewRenderer(c).also { model.initRenderer(it); view = it } },
         modifier = modifier,
-        update = { it.setScalingType(if (fit) RendererCommon.ScalingType.SCALE_ASPECT_FIT else RendererCommon.ScalingType.SCALE_ASPECT_FILL) },
+        update = { it.setMirror(mirror); it.setScalingType(if (fit) RendererCommon.ScalingType.SCALE_ASPECT_FIT else RendererCommon.ScalingType.SCALE_ASPECT_FILL) },
         onRelease = { it.release() },
     )
     DisposableEffect(track, view) {
@@ -126,7 +152,7 @@ private fun TileView(model: ConnectModel, t: Tile, big: Boolean, modifier: Modif
             .then(if (onClick != null) Modifier.tap("Focus ${t.name}" + if (t.speaking) ", speaking" else "", onClick = onClick) else Modifier.semantics { contentDescription = t.name + if (t.speaking) ", speaking" else "" }),
         contentAlignment = Alignment.Center,
     ) {
-        if (t.track != null) VideoView(model, t.track, fit = t.screen || big, Modifier.fillMaxSize())
+        if (t.track != null) VideoView(model, t.track, fit = t.screen || big, mirror = t.key == "me:camera", Modifier.fillMaxSize()) // my own face as in a mirror
         else Avatar(t.name, if (big) 96.dp else 44.dp)
         Text(
             if (t.muted) "${t.name} · muted" else t.name, color = pal.on, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -136,6 +162,7 @@ private fun TileView(model: ConnectModel, t: Tile, big: Boolean, modifier: Modif
 }
 
 /** The huddle window: the shared screen (or whoever I pick) big, everyone else in a strip, and a full-screen button. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HuddleStage(model: ConnectModel) {
     val call = model.call ?: return
@@ -185,9 +212,11 @@ internal fun HuddleStage(model: ConnectModel) {
                 }
             }
         }
+        if (call.note.isNotEmpty()) Text(call.note, Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         if (all.size <= 1 && call.connected) Text("Waiting for others to join…", Modifier.fillMaxWidth(), color = LocalPal.current.muted, style = MaterialTheme.typography.bodyMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        if (!max) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+        if (!max) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, itemVerticalAlignment = Alignment.CenterVertically) {
             TextButton({ model.muteHuddle(!call.muted) }, enabled = call.connected) { Text(if (call.muted) "Unmute" else "Mute", color = LocalPal.current.text) }
+            ShareButtons(model, call, LocalPal.current.text)
             if (focus == null) TextButton({ model.maximized = true }) { Text("Full screen", color = LocalPal.current.text) }
             TextButton({ model.toggleStage() }) { Text("Back to chat", color = LocalPal.current.text) }
             LeaveButton(model)
@@ -207,14 +236,14 @@ private fun StageButton(label: String, onClick: () -> Unit) =
 
 /** Someone is calling me in a direct message. */
 @Composable
-internal fun RingDialog(model: ConnectModel, start: (Long) -> Unit) {
+internal fun RingDialog(model: ConnectModel, start: (Long, Boolean) -> Unit) {
     val (conversation, from) = model.ringing ?: return
     LaunchedEffect(conversation) { delay(RING_MS); if (model.ringing?.first == conversation) model.dismissRing() }
     AlertDialog(
         onDismissRequest = { model.dismissRing() },
         title = { Text("Incoming huddle") },
         text = { Text("${model.people[from] ?: "Someone"} is calling you") },
-        confirmButton = { TextButton({ model.open(conversation); start(conversation) }, enabled = model.call == null) { Text("Join") } },
+        confirmButton = { TextButton({ model.open(conversation); start(conversation, false) }, enabled = model.call == null) { Text("Join") } },
         dismissButton = { TextButton({ model.declineRing() }) { Text("Decline") } },
     )
 }

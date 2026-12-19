@@ -32,7 +32,7 @@ Staff sign in with their Techomato mail address and mail password, so there is n
 | Presence dots: online, away, in a huddle | yes | yes | yes |
 | Away status and pausing notifications | yes | yes | yes |
 | Follow or unfollow a thread, "Also send to the channel" | yes | no | yes |
-| Huddles: audio, camera, screen share | yes | audio only: it shows others' cameras and shared screens but does not send yours | yes |
+| Huddles: audio, camera, screen share | yes | yes | yes |
 | Notifications while the app is closed | no (the tab must be open) | yes (tray) | yes (Firebase push) |
 | New versions | not needed | installs from inside the app | notifies you; download from the web |
 | Four themes | yes | yes | yes |

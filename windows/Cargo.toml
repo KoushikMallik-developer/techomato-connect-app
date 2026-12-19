@@ -18,6 +18,7 @@ mime_guess = "2" # the type of a file being sent
 livekit = { version = "0.13", features = ["native-tls"] } # huddle audio
 tokio = { version = "1", features = ["rt", "macros", "time", "net"] } # LiveKit is async; one small runtime per huddle
 tokio-stream = "0.1" # reads the pictures of a shared screen or camera
+nokhwa = { version = "0.10.11", features = ["input-msmf"] } # webcams: LiveKit's library has no camera capture
 raw-window-handle = "0.6" # the window, to colour its title bar
 tray-icon = "0.21" # the icon by the clock: closing the window keeps the app running for notifications
 keyring = { version = "3", features = ["windows-native"] } # the remembered sign-in, in Windows' Credential Manager
