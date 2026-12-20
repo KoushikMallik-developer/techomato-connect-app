@@ -30,6 +30,12 @@ object Updates {
         return false
     }
 
+    /** GitHub's Markdown as plain text: no links to the diff or to pull requests, no heading or bold marks. */
+    private fun plain(body: String) = body.lines().map { it.trim() }
+        .filterNot { it.startsWith("**Full Changelog**") || it.startsWith("<!--") }
+        .joinToString("\n") { it.replace(Regex("( by @\\S+)? in https://\\S+/pull/\\d+$"), "").replace(Regex("^#+ +"), "").replace(Regex("^[*-] +"), "• ").replace("**", "") }
+        .trim()
+
     /** The release as an update, if it is newer and its APK is already attached (a release is created before its files are uploaded). */
     fun pick(json: String, current: String): Found? {
         val r = JSONObject(json)
@@ -38,7 +44,7 @@ object Updates {
         val assets = r.optJSONArray("assets") ?: return null
         for (i in 0 until assets.length()) {
             val a = assets.getJSONObject(i)
-            if (a.getString("name").endsWith(".apk")) return Found(tag.removePrefix("v"), if (r.isNull("body")) "" else r.getString("body"))
+            if (a.getString("name").endsWith(".apk")) return Found(tag.removePrefix("v"), if (r.isNull("body")) "" else plain(r.getString("body")))
         }
         return null
     }

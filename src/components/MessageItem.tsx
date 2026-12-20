@@ -25,17 +25,18 @@ const ago = (iso: string) => {
 };
 
 /** One message with its reactions, thread summary and actions; used by every message list. */
-export default function MessageItem(props: Parameters<typeof ChatMessage>[0]) {
-  return props.m.kind?.startsWith("huddle") ? <HuddleLine m={props.m} /> : <ChatMessage {...props} />;
+export default function MessageItem({ onJoin, ...props }: Parameters<typeof ChatMessage>[0] & { onJoin?: () => void }) {
+  return props.m.kind?.startsWith("huddle") ? <HuddleLine m={props.m} onJoin={onJoin} /> : <ChatMessage {...props} />;
 }
 
 /** "Ana started a huddle" / "Huddle ended · lasted 12 min": a line the server wrote, not a message to react to. */
-function HuddleLine({ m }: { m: Message }) {
+function HuddleLine({ m, onJoin }: { m: Message; onJoin?: () => void }) {
   return (
     <div className="huddle-line" data-id={m.id || undefined}>
       <Icon name="headphones" size={16} />
       <span>{m.body}</span>
       <time dateTime={m.createdAt}>{time(m.createdAt)}</time>
+      {onJoin && <button type="button" className="huddle-btn live" onClick={onJoin}>Join huddle</button>}
     </div>
   );
 }
@@ -130,6 +131,7 @@ function ChatMessage({ state, m, conv, dispatch, grouped = false, onEdit, onRepl
         <>
           {m.body && <div className="body">{renderMarkdown(m.body, namesFor(state))}{m.editedAt && <span className="edited"> (edited)</span>}</div>}
           <Attachments files={m.files ?? []} />
+          {m.kept && <p className="muted kept"><Icon name="bookmark" size={14} /> Kept: not deleted after 30 days</p>}
           {m.preview && prefs.previews && (
             <div className="preview-card">
               <div className="preview-text">
@@ -213,6 +215,11 @@ function ChatMessage({ state, m, conv, dispatch, grouped = false, onEdit, onRepl
                 }, "Could not mark unread"); }}>Mark unread</button>
               )}
               <button role="menuitem" onClick={() => { setMore(false); setReminding(true); }}>Remind me about this</button>
+              <button role="menuitem" title="Messages are deleted 30 days after they are sent, unless kept" onClick={() => { setMore(false); void run(async () => {
+                const changed = await api<Message>(m.kept ? "DELETE" : "PUT", `/messages/${m.id}/keep`);
+                dispatch({ type: "message/patch", message: changed });
+                flash(changed.kept ? "Kept" : "No longer kept");
+              }, "Could not change that"); }}>{m.kept ? "Stop keeping message" : "Keep message"}</button>
               <hr />
               <button role="menuitem" aria-label={`Pin ${label}`} onClick={() => { setMore(false); void run(async () => { await api("PUT", `/conversations/${m.conversationId}/pins/${m.id}`); flash("Pinned to this conversation"); }, "Could not pin"); }}>Pin to this conversation</button>
               {mine && onEdit && <button role="menuitem" aria-label={`Edit ${label}`} onClick={() => { setMore(false); onEdit(m); }}>Edit message</button>}

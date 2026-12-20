@@ -39,6 +39,7 @@ export type Message = {
   lastReplyAt?: string | null;
   replyUserIds?: number[];
   alsoInChannel?: boolean;
+  kept?: boolean; // marked to stay past the 30-day removal
   reactions?: Reaction[];
   files?: FileInfo[];
   preview?: Preview | null;
@@ -84,7 +85,7 @@ export type Action =
   | { type: "conversation"; conversation: Conversation } // create or update
   | { type: "conversation/removed"; id: number }
   | { type: "select"; id: number | null }
-  | { type: "presence"; userId: number; presence: Presence }
+  | { type: "presence"; userId: number; presence: Presence; lastSeenAt?: string }
   | { type: "messages"; conversationId: number; messages: Message[] } // merge (see mergeMessages)
   | { type: "messageSending"; conversationId: number; message: Message } // append pending, or flip a failed one back
   | { type: "messageSent" | "messageEdited"; conversationId: number; message: Message }
@@ -142,6 +143,17 @@ export function statusOf(u: User | undefined): { emoji: string; text: string } |
   if (u.statusExpiresAt && new Date(u.statusExpiresAt).getTime() <= Date.now()) return null;
   return { emoji: u.statusEmoji ?? "", text: u.statusText ?? "" };
 }
+/** "Last seen 5 min ago", for someone who is offline; empty when the server never saw them. */
+export function lastSeenText(iso: string | null | undefined, now = new Date()): string {
+  if (!iso) return "";
+  const at = new Date(iso);
+  const min = Math.floor((now.getTime() - at.getTime()) / 60000);
+  if (min < 1) return "Last seen just now";
+  if (min < 60) return `Last seen ${min} min ago`;
+  const time = at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  if (at.toDateString() === now.toDateString()) return `Last seen today at ${time}`;
+  return `Last seen ${at.toLocaleDateString(undefined, { month: "short", day: "numeric" })} at ${time}`;
+}
 export const pausedNow = (u: User) => !!u.pausedUntil && new Date(u.pausedUntil).getTime() > Date.now();
 
 /** Applies f to every shown copy of message `id`: channel lists, thread parents and replies. */
@@ -149,7 +161,8 @@ function patchMessage(s: State, id: number, f: (m: Message) => Message): State {
   const fix = (l: Message[]) => (l.some((m) => m.id === id && !m.pending) ? l.map((m) => (m.id === id && !m.pending ? f(m) : m)) : l);
   const messages = new Map([...s.messages].map(([k, l]) => [k, fix(l)]));
   const threads = new Map([...s.threads].map(([k, t]) => [k, { parent: t.parent.id === id ? f(t.parent) : t.parent, replies: fix(t.replies) }]));
-  return { ...s, messages, threads };
+  const buffered = new Map([...s.buffered].map(([k, l]) => [k, fix(l)]));
+  return { ...s, messages, buffered, threads };
 }
 
 export function toggleReaction(m: Message, emoji: string, userId: number, added: boolean): Message {
@@ -213,8 +226,13 @@ export function reduce(s: State, a: Action): State {
     }
     case "select":
       return { ...s, currentId: a.id };
-    case "presence":
-      return { ...s, presence: new Map(s.presence).set(a.userId, a.presence) };
+    case "presence": {
+      const next = { ...s, presence: new Map(s.presence).set(a.userId, a.presence) };
+      // going offline: the people list still holds the time from when it was fetched
+      const u = s.users.get(a.userId);
+      if (u && a.lastSeenAt) next.users = new Map(s.users).set(u.id, { ...u, lastSeenAt: a.lastSeenAt });
+      return next;
+    }
     case "messages": {
       const buffered = new Map(s.buffered);
       const early = buffered.get(a.conversationId) ?? [];

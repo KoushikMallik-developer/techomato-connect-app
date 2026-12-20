@@ -46,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -535,6 +536,14 @@ internal fun SectionsDialog(model: ConnectModel, onDismiss: () -> Unit) {
     }
 }
 
+/** "Last seen …", worked out again each minute so a quiet screen does not go on saying "just now". */
+@Composable
+internal fun LastSeen(iso: String, modifier: Modifier = Modifier, style: androidx.compose.ui.text.TextStyle = LocalTextStyle.current) {
+    var text by remember(iso) { mutableStateOf(lastSeen(iso)) }
+    LaunchedEffect(iso) { while (true) { kotlinx.coroutines.delay(60_000); text = lastSeen(iso) } }
+    if (text.isNotEmpty()) Text(text, modifier, style = style, color = LocalPal.current.muted)
+}
+
 /** Someone's profile: picture, title, status, whether they are around, and a way to message them. */
 @Composable
 internal fun ProfileCardDialog(model: ConnectModel, userId: Long, onDismiss: () -> Unit) {
@@ -551,6 +560,7 @@ internal fun ProfileCardDialog(model: ConnectModel, userId: Long, onDismiss: () 
             Column(Modifier.padding(start = 16.dp)) {
                 if (!u?.title.isNullOrEmpty()) Text(u!!.title, color = pal.muted)
                 Text(when (dot) { "huddle" -> "In a huddle"; "online" -> "Active"; "away" -> "Away"; else -> "Offline" }, color = pal.muted)
+                if (dot == "offline") LastSeen(u?.lastSeenAt.orEmpty())
             }
         }
         if (u != null && (u.statusText.isNotEmpty() || u.statusEmoji.isNotEmpty())) Text("${u.statusEmoji} ${u.statusText}".trim(), Modifier.padding(top = 12.dp))

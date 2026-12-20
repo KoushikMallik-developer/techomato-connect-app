@@ -74,7 +74,7 @@ A native desktop app (not a website in a frame). The sign-in screen is always Li
 
 ### Android
 
-A native app for phones and tablets. Sign-in is always Light. On a phone the chat fills the screen, the channel list is a side drawer, and the Home, DMs, Activity, Later and More tabs stay at the bottom. On a tablet or in landscape the list and the chat sit side by side.
+A native app for phones and tablets. Sign-in is always Light. On a phone the chat fills the screen, the channel list is a side drawer, and the Home, DMs, Activity, Later and Settings tabs stay at the bottom. On a tablet or in landscape the list and the chat sit side by side.
 
 <p align="center"><img src="docs/screenshots/android-tour.webp" alt="The Android app: the Light sign-in screen, then the home list, a channel and a thread in the Techomato theme" width="900"></p>
 

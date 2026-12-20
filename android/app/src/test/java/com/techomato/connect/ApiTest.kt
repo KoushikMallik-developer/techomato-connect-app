@@ -7,6 +7,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ApiTest {
+    @Test fun `a reloaded list keeps the chat on screen read`() {
+        assertEquals(0, shownUnread(1, 3, open = 1, visible = true, kept = null))
+        assertEquals(3, shownUnread(2, 3, open = 1, visible = true, kept = null)) // another chat
+        assertEquals(3, shownUnread(1, 3, open = 1, visible = false, kept = null)) // off screen
+        assertEquals(3, shownUnread(1, 3, open = 1, visible = true, kept = 1)) // "Mark unread"
+    }
+
+    @Test fun `what a return to the app reloads and marks read`() {
+        assertTrue(mustCatchUp(stale = true, openUnread = 0)) // the connection was dropped
+        assertTrue(mustCatchUp(stale = false, openUnread = 2)) // a quick look elsewhere, and something arrived
+        assertEquals(false, mustCatchUp(stale = false, openUnread = 0)) // a file picker: leave the chat as it is
+        assertTrue(mayMarkRead(asked = true, visible = true, countsKnown = true))
+        assertEquals(false, mayMarkRead(asked = true, visible = false, countsKnown = true)) // off screen
+        assertEquals(false, mayMarkRead(asked = false, visible = true, countsKnown = true)) // "Mark unread" stays
+        assertEquals(false, mayMarkRead(asked = true, visible = true, countsKnown = false)) // the line is not placed yet
+    }
+
+    @Test fun `says when someone was last seen`() {
+        val now = java.time.ZonedDateTime.parse("2026-01-05T12:00:00Z")
+        assertEquals("", lastSeen("", now))
+        assertEquals("Last seen just now", lastSeen("2026-01-05T11:59:40Z", now))
+        assertEquals("Last seen 5 min ago", lastSeen("2026-01-05T11:55:00Z", now))
+        assertTrue(lastSeen("2026-01-02T08:00:00Z", now).startsWith("Last seen "))
+    }
+
     @Test fun readsANewMessageAndIgnoresOtherEvents() {
         val created = """{"type":"message.created","message":{"id":7,"conversationId":2,"userId":3,"body":"hi","createdAt":"2026-01-02T03:04:05Z","parentId":null,"deletedAt":null}}"""
         val m = (parseLive(created) as Live.Created).message
@@ -275,5 +300,14 @@ class ThemeTest {
         assertNull(Updates.pick(release("v1.0.0", apk), "1.0.0")) // already on it
         assertTrue(Updates.newer("0.9.0", "0.10.0")) // text order would say 0.10 < 0.9
         assertFalse(Updates.newer("1.2.3", "garbage"))
+    }
+
+    @Test fun showsReleaseNotesWithoutMarkdown() {
+        fun notes(body: String) = Updates.pick(org.json.JSONObject().put("tag_name", "v2.0.0").put("body", body)
+            .put("assets", org.json.JSONArray().put(org.json.JSONObject().put("name", "a.apk"))).toString(), "1.0.0")!!.notes
+        assertEquals("What's Changed\n• Fix login", notes("## What's Changed\r\n* Fix login by @ana in https://github.com/o/r/pull/1\r\n\r\n**Full Changelog**: https://github.com/o/r/compare/v1...v2"))
+        assertEquals("", notes("**Full Changelog**: https://github.com/o/r/compare/v1...v2"))
+        assertEquals("Fixes #3 in the thread panel", notes("Fixes #3 in the **thread** panel"))
+        assertEquals("See what changed in https://connect.techomato.com", notes("See what changed in https://connect.techomato.com"))
     }
 }

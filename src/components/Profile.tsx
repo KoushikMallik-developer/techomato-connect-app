@@ -1,12 +1,22 @@
-import { useRef, useState, type Dispatch, type FormEvent } from "react";
+import { useEffect, useRef, useState, type Dispatch, type FormEvent } from "react";
 import { api, API, ApiError, type User } from "../api";
-import { dotOf, pausedNow, statusOf, type Action, type State } from "../state";
+import { dotOf, pausedNow, lastSeenText, statusOf, type Action, type State } from "../state";
 import { whenText } from "../context";
 import Dialog from "./Dialog";
 import EmojiPicker from "./EmojiPicker";
 import Icon, { Avatar } from "./Icon";
 
 const PRESENCE = { online: "Active", away: "Away", offline: "Offline", huddle: "In a huddle" } as const;
+
+/** "Last seen …", redrawn each minute so a quiet screen does not go on saying "just now". */
+export function LastSeen({ iso }: { iso: string | null | undefined }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 60_000);
+    return () => clearInterval(t);
+  }, []);
+  return <>{lastSeenText(iso)}</>;
+}
 
 /** Someone's profile, as Slack's: big picture, name, title, status and a Message button. */
 export function ProfileCard({ state, userId, onMessage, onEdit, onClose }: {
@@ -28,7 +38,7 @@ export function ProfileCard({ state, userId, onMessage, onEdit, onClose }: {
         <div className="profile-info">
           <h3>{name}</h3>
           {u?.title && <p className="muted">{u.title}</p>}
-          <p className="presence-line"><span className={`dot ${presence}`} aria-hidden="true" /> {PRESENCE[presence]}</p>
+          <p className="presence-line"><span className={`dot ${presence}`} aria-hidden="true" /> {PRESENCE[presence]}{presence === "offline" && u?.lastSeenAt && <span className="muted"> · <LastSeen iso={u.lastSeenAt} /></span>}</p>
           {status && <p className="status-line"><span aria-hidden="true">{status.emoji}</span> {status.text}</p>}
           {u && pausedNow(u) && <p className="muted"><Icon name="bell" size={14} /> Notifications paused until {whenText(u.pausedUntil!)}</p>}
           {u?.email && <p><a href={`mailto:${u.email}`}>{u.email}</a></p>}

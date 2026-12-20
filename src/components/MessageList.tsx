@@ -11,7 +11,7 @@ const day = (iso: string) => new Date(iso).toDateString();
 
 const JUMP_PAGES = 20; // a link to a message loads at most 1,000 older messages to find it
 
-export default function MessageList({ state, conv, dispatch, onEdit, onReply, editingId = null, jumpTo = null, onJumped, covered = false, onDetails }: {
+export default function MessageList({ state, conv, dispatch, onEdit, onReply, editingId = null, jumpTo = null, onJumped, covered = false, onDetails, onJoin }: {
   state: State;
   conv: Conversation;
   dispatch: Dispatch<Action>;
@@ -22,6 +22,7 @@ export default function MessageList({ state, conv, dispatch, onEdit, onReply, ed
   onJumped?: () => void;
   covered?: boolean; // an open huddle is on top: nothing here is being read
   onDetails?: (tab: "members" | "about") => void; // the channel's first steps: add people, add a topic
+  onJoin?: () => void; // join the huddle running here; absent when I am already in it
 }) {
   const list = state.messages.get(conv.id) ?? [];
   const [hasMore, setHasMore] = useState(true);
@@ -89,9 +90,27 @@ export default function MessageList({ state, conv, dispatch, onEdit, onReply, ed
 
   const oldest = list.find((m) => !m.pending)?.id;
 
+  const jumpPages = useRef(0); // older pages fetched to reach a link or the first unread
+
+  // Once per open, start reading at the first unread message, else at the latest.
+  const placed = useRef(false);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el || placed.current || !loaded) return;
+    if (jumpTo !== null) return void (placed.current = true); // the link picks the place
+    if (seen.unread > 0 && hasMore && oldest && oldest > seen.lastReadId && jumpPages.current < JUMP_PAGES) {
+      jumpPages.current++;
+      return void fetchPage(oldest); // the first unread is further back
+    }
+    placed.current = true;
+    const line = el.querySelector(".newline");
+    if (!line) return toBottom();
+    el.scrollTop += line.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  }, [loaded, oldest]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // A link to a message: page back until it is loaded, then scroll to it and highlight it for a moment.
   const [lit, setLit] = useState<number | null>(null);
-  const jumpPages = useRef(0);
   const has = jumpTo !== null && list.some((m) => m.id === jumpTo);
   useEffect(() => {
     if (jumpTo === null || !loaded) return;
@@ -119,6 +138,9 @@ export default function MessageList({ state, conv, dispatch, onEdit, onReply, ed
       () => {},
     );
   };
+  // The line that opened the running huddle carries its Join button.
+  const lastHuddleLine = state.huddles.get(conv.id)?.length ? [...list].reverse().find((m) => m.kind?.startsWith("huddle")) : undefined;
+  const joinAt = lastHuddleLine?.kind === "huddle_started" ? lastHuddleLine.id : undefined;
   const name = conv.kind === "channel" ? `#${conv.name}` : conversationLabel(conv, state);
   let marked = false;
 
@@ -165,7 +187,7 @@ export default function MessageList({ state, conv, dispatch, onEdit, onReply, ed
             {newDay && <div className="day" role="separator"><span>{new Date(m.createdAt).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</span></div>}
             {showNew && <div className="newline" role="separator">New messages</div>}
             <MessageItem state={state} m={m} conv={conv} dispatch={dispatch} grouped={grouped} onEdit={onEdit} onReply={onReply}
-              editing={!m.pending && m.id === editingId} highlight={m.id === lit} />
+              editing={!m.pending && m.id === editingId} highlight={m.id === lit} onJoin={m.id === joinAt ? onJoin : undefined} />
           </Fragment>
         );
       })}

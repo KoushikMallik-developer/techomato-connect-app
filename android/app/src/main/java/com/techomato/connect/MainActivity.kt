@@ -57,6 +57,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.key
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.size
@@ -131,8 +135,8 @@ import java.time.format.DateTimeFormatter
 class MainActivity : ComponentActivity() {
     private val model by viewModels<ConnectModel>()
 
-    override fun onStart() { super.onStart(); Visible.on = true }
-    override fun onStop() { super.onStop(); Visible.on = false }
+    override fun onStart() { super.onStart(); Visible.on = true; model.shown(true) }
+    override fun onStop() { super.onStop(); if (!isChangingConfigurations) { Visible.on = false; model.shown(false) } }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); tapped(intent) }
 
@@ -162,7 +166,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 Column(Modifier.fillMaxSize().background(if (listOnly) pal.chrome else MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding()) {
-                    if (model.me != null) { LaunchedEffect(model.pendingOpen) { model.pendingOpen?.let { id -> if (model.conversations.any { it.id == id }) { model.open(id); model.notificationOpens++ }; model.pendingOpen = null } }; if (!model.stageOpen) HuddleStrip(model); RingDialog(model, startHuddle); LaunchedEffect(Unit) { model.autoCheckUpdate() }; if (model.showUpdate) UpdateDialog(model) }
+                    if (model.me != null) { LaunchedEffect(model.pendingOpen) { model.pendingOpen?.let { id -> if (model.conversations.any { it.id == id }) { model.open(id); model.notificationOpens++ }; model.pendingOpen = null } }; if (!model.stageOpen) HuddleStrip(model); RingDialog(model, startHuddle); LaunchedEffect(Unit) { model.autoCheckUpdate() }; if (model.showUpdate) UpdateDialog(model); model.viewing?.let { f -> ImagePreview(model, f) { model.viewing = null } } }
                     when {
                         model.me != null && model.stageOpen && model.call != null -> HuddleStage(model)
                         model.restoring -> Restoring()
@@ -302,7 +306,7 @@ private fun SideRow(text: String, selected: Boolean = false, strong: Boolean = f
 /** What the tabs and the dialogs behind them share: the drawer's list and the phone's bottom bar are two views of one. */
 private class Hub {
     var dialog by mutableStateOf("") // "dm", "channel", "browse", "search", "lists0" ... "sections"
-    var more by mutableStateOf(false)
+    var settings by mutableStateOf(false) // the Settings page is up
     var pausing by mutableStateOf(false)
     var confirm by mutableStateOf(false)
     var onlyUnread by mutableStateOf(false)
@@ -315,6 +319,7 @@ private fun HubDialogs(model: ConnectModel, hub: Hub) {
     var dialog by hub::dialog
     var pausing by hub::pausing
     var confirm by hub::confirm
+    if (hub.settings) SettingsPage(model, hub) // before the rest, so what it opens shows on top of it
     when (dialog) {
         "dm" -> PeopleDialog(model, "New message", setOf(), 8, "Start", { model.startDm(it) }, { dialog = "" })
         "channel" -> NewChannelDialog(model) { dialog = "" }
@@ -337,15 +342,66 @@ private fun HubDialogs(model: ConnectModel, hub: Hub) {
     )
 }
 
-/** Home, DMs, Activity, Later and More; [onHome] and [onDms] decide what the first two do (the phone opens its drawer). */
+/** Everything that is not a conversation, by section. */
+@Composable
+private fun SettingsPage(model: ConnectModel, hub: Hub) {
+    val pal = LocalPal.current
+    val close = { hub.settings = false }
+    val opened = remember { model.notificationOpens }
+    LaunchedEffect(model.notificationOpens) { if (model.notificationOpens != opened) close() } // a tapped notification goes to its chat
+    val paused = model.me.pausedNow()
+    val away = model.me?.awayManual == true
+    androidx.compose.ui.window.Dialog(onDismissRequest = close, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        // a page, not a pop-up: no grey over the system bars, and their icons follow the theme
+        val view = androidx.compose.ui.platform.LocalView.current
+        LaunchedEffect(pal) { // once the window is on screen
+            val window = (view.parent as androidx.compose.ui.window.DialogWindowProvider).window
+            window.setDimAmount(0f)
+            WindowCompat.getInsetsController(window, view).apply { isAppearanceLightStatusBars = pal.bg.luminance() > 0.5f; isAppearanceLightNavigationBars = pal.bg.luminance() > 0.5f }
+        }
+        androidx.compose.material3.Surface(Modifier.fillMaxSize(), color = pal.bg) {
+            Column(Modifier.safeDrawingPadding()) {
+                Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(48.dp).tap("Back") { close() }, contentAlignment = Alignment.Center) { Ic(R.drawable.ic_back, pal.text, 22.dp) }
+                    Text("Settings", Modifier.padding(start = 4.dp).semantics { heading() }, color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Black)
+                }
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    @Composable fun Section(name: String) = Text(name, Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 4.dp).semantics { heading() }, color = pal.muted, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    @Composable fun Item(label: String, onClick: () -> Unit) = Box(Modifier.fillMaxWidth().tap(onClick = onClick).heightIn(min = 52.dp).padding(horizontal = 20.dp), contentAlignment = Alignment.CenterStart) { Text(label, color = pal.text) }
+                    val show = { d: String -> hub.dialog = d } // opens over this page, and comes back to it
+                    val leave = { d: String -> close(); hub.dialog = d } // for those that can lead to a conversation
+
+                    Section("Account")
+                    Item("Your profile") { show("profile") }
+                    Item(if (away) "Set yourself as active" else "Set yourself as away") { model.setAway(!away) }
+                    Section("Notifications")
+                    Item(if (paused) "Resume notifications" else "Pause notifications") { if (paused) model.pauseNotifications(null) else hub.pausing = true }
+                    Section("Channels")
+                    Item("Browse channels") { leave("browse") }
+                    Item("New channel") { leave("channel") }
+                    Item("Sidebar sections") { show("sections") }
+                    Section("People")
+                    Item("People") { leave("people") }
+                    Item("User groups") { show("groups") }
+                    Section("Your items")
+                    Item("Saved items and activity") { leave("lists0") }
+                    Section("App")
+                    Item("Preferences") { show("prefs") }
+                    Item("Check for updates (${model.version})") { model.checkUpdate(true) }
+                    androidx.compose.material3.HorizontalDivider(Modifier.padding(top = 12.dp), color = pal.border)
+                    Item("Sign out (${model.me?.displayName.orEmpty()})") { hub.confirm = true }
+                }
+            }
+        }
+    }
+}
+
+/** Home, DMs, Activity, Later and Settings; [onHome] and [onDms] decide what the first two do (the phone opens its drawer). */
 @Composable
 private fun BottomTabs(model: ConnectModel, hub: Hub, onHome: () -> Unit, onDms: () -> Unit) {
     val pal = LocalPal.current
     val dim = pal.dim
     var dialog by hub::dialog
-    var more by hub::more
-    var pausing by hub::pausing
-    var confirm by hub::confirm
     var onlyDms by hub::onlyDms
     Row(Modifier.fillMaxWidth().background(pal.chrome).padding(vertical = 6.dp)) {
             @Composable fun RowScope.Tab(icon: Int, label: String, active: Boolean, onClick: () -> Unit) {
@@ -358,21 +414,7 @@ private fun BottomTabs(model: ConnectModel, hub: Hub, onHome: () -> Unit, onDms:
             Tab(R.drawable.ic_message, "DMs", onlyDms, onDms)
             Tab(R.drawable.ic_bell, "Activity", false) { dialog = "lists4" }
             Tab(R.drawable.ic_bookmark, "Later", false) { dialog = "lists0" }
-            Box(Modifier.weight(1f)) {
-                Column(Modifier.fillMaxWidth().tap("More") { more = true }.padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Ic(R.drawable.ic_dots, dim, 22.dp)
-                    Text("More", color = dim, fontSize = 11.sp)
-                }
-                DropdownMenu(more, { more = false }) {
-                    for ((label, d) in listOf("Saved items and activity" to "lists0", "People" to "people", "Your profile" to "profile", "Preferences" to "prefs", "User groups" to "groups", "Sidebar sections" to "sections", "Browse channels" to "browse", "New channel" to "channel"))
-                        DropdownMenuItem({ Text(label) }, { more = false; dialog = d })
-                    val paused = model.me.pausedNow()
-                    DropdownMenuItem({ Text(if (model.me?.awayManual == true) "Set yourself as active" else "Set yourself as away") }, { more = false; model.setAway(model.me?.awayManual != true) })
-                    DropdownMenuItem({ Text("Check for updates (${model.version})") }, { more = false; model.checkUpdate(true) })
-                    DropdownMenuItem({ Text(if (paused) "Resume notifications" else "Pause notifications") }, { more = false; if (paused) model.pauseNotifications(null) else pausing = true })
-                    DropdownMenuItem({ Text("Sign out (${model.me?.displayName.orEmpty()})") }, { more = false; confirm = true })
-                }
-            }
+            Tab(R.drawable.ic_settings, "Settings", false) { hub.settings = true }
         }
 }
 
@@ -513,7 +555,7 @@ private fun MessageRow(model: ConnectModel, m: Message, header: Boolean, inThrea
                 val bitmap = model.images[f.id]
                 if (f.mime.startsWith("image/")) {
                     LaunchedEffect(f.id) { model.loadImage(f) }
-                    if (bitmap != null) Image(bitmap, f.name, Modifier.padding(top = 4.dp).widthIn(max = 280.dp).heightIn(max = 280.dp).clickable { model.download(f) })
+                    if (bitmap != null) Image(bitmap, f.name, Modifier.padding(top = 4.dp).widthIn(max = 280.dp).heightIn(max = 280.dp).clickable(onClickLabel = "Open picture") { model.viewing = f })
                     else Text("Loading picture…", style = MaterialTheme.typography.bodySmall, color = muted)
                 } else TextButton({ model.download(f) }) { Text("${f.name} (${sizeLabel(f.size)})") }
             }
@@ -530,6 +572,7 @@ private fun MessageRow(model: ConnectModel, m: Message, header: Boolean, inThrea
                     }
                 }
             }
+            if (m.kept) Text("Kept: not deleted after 30 days", style = MaterialTheme.typography.bodySmall, color = muted)
             if (m.edited) Text("(edited)", style = MaterialTheme.typography.bodySmall, color = muted)
             if (pinned) Text("(pinned)", style = MaterialTheme.typography.bodySmall, color = muted)
             if (m.reactions.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -560,10 +603,45 @@ private fun MessageRow(model: ConnectModel, m: Message, header: Boolean, inThrea
             if (!inThread) DropdownMenuItem({ Text(if (pinned) "Unpin from conversation" else "Pin to conversation") }, { menu = false; model.pin(m, !pinned) })
             DropdownMenuItem({ Text(if (saved) "Remove from saved" else "Save for later") }, { menu = false; model.save(m, !saved) })
             DropdownMenuItem({ Text("Remind me about this") }, { menu = false; reminding = true })
+            DropdownMenuItem({ Text(if (m.kept) "Stop keeping message" else "Keep message") }, { menu = false; model.keep(m, !m.kept) })
             if (!inThread && (m.parentId == null || m.alsoInChannel)) DropdownMenuItem({ Text("Mark unread") }, { menu = false; model.markUnread(m) })
             if (mine) {
                 DropdownMenuItem({ Text("Edit message") }, { menu = false; model.editing = m })
                 DropdownMenuItem({ Text("Delete message") }, { menu = false; confirm = true })
+            }
+        }
+    }
+}
+
+/** A picture full screen: pinch to zoom, drag to move, back or the cross to close; saving it is a button. */
+@Composable
+private fun ImagePreview(model: ConnectModel, f: FileRef, close: () -> Unit) {
+    androidx.compose.ui.window.Dialog(onDismissRequest = close, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val view = androidx.compose.ui.platform.LocalView.current
+        LaunchedEffect(Unit) { // white system bar icons on the black page
+            val window = (view.parent as androidx.compose.ui.window.DialogWindowProvider).window
+            WindowCompat.getInsetsController(window, view).apply { isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false }
+        }
+        var scale by remember { mutableStateOf(1f) }
+        var offset by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            // shortcut: shows the copy already loaded (at most 1200 px wide); Download gets the original
+            model.images[f.id]?.let { bitmap ->
+                Image(bitmap, f.name, Modifier.fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            scale = (scale * zoom).coerceIn(1f, 6f)
+                            val x = size.width * (scale - 1) / 2
+                            val y = size.height * (scale - 1) / 2
+                            offset = androidx.compose.ui.geometry.Offset((offset.x + pan.x).coerceIn(-x, x), (offset.y + pan.y).coerceIn(-y, y))
+                        }
+                    }
+                    .graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y })
+            }
+            Row(Modifier.fillMaxWidth().safeDrawingPadding().background(Color.Black.copy(alpha = 0.5f)).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(48.dp).tap("Close") { close() }, contentAlignment = Alignment.Center) { Ic(R.drawable.ic_close, Color.White, 22.dp) }
+                Text(f.name, Modifier.weight(1f).padding(horizontal = 4.dp), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                TextButton({ model.download(f) }) { Text("Download", color = Color.White) }
             }
         }
     }
@@ -574,19 +652,36 @@ private fun ColumnScope.Chat(model: ConnectModel, wide: Boolean, onMenu: () -> U
     BackHandler(enabled = !wide) { onMenu() } // back opens the list, as it used to go back to it
     val id = model.open!!
     val list = model.messages[id].orEmpty().filter { !it.deleted }
-    val state = rememberLazyListState()
+    val state = key(id) { rememberLazyListState() }
     var tf by rememberSaveable(id, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
     val draft = tf.text
     val setDraft = { v: String -> tf = TextFieldValue(v, TextRange(v.length)) }
-    // follow new messages only when already at the bottom or when it is my own
-    LaunchedEffect(list.size) {
-        val last = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index
-        if (list.isNotEmpty() && (last == null || last >= list.lastIndex - 1 || list.last().userId == model.me?.id)) state.scrollToItem(list.lastIndex)
+    // Start at the first unread, else the latest; then follow new messages only when at the bottom or when it is my own.
+    var placed by rememberSaveable(id, model.visit) { mutableStateOf(false) } // saved, so turning the phone keeps the place
+    var stick by rememberSaveable(id) { mutableStateOf(true) }
+    val older = if (model.hasOlder[id] == true) 1 else 0 // the "Load earlier messages" row comes first
+    suspend fun toEnd() = state.scrollToItem(list.lastIndex + older, 100_000) // clamped to the very end
+    LaunchedEffect(model.arrived, list.size) {
+        if (list.isEmpty()) return@LaunchedEffect
+        if (!placed && model.arrived == id) {
+            placed = true
+            val after = model.dividerAfter
+            val unread = if (after == null) -1 else list.indexOfFirst { it.id > after && it.userId != model.me?.id }
+            if (unread >= 0) { stick = false; state.scrollToItem(unread + older) } else { stick = true; toEnd() }
+        } else if (stick || list.last().userId == model.me?.id) toEnd()
     }
+    LaunchedEffect(state) {
+        androidx.compose.runtime.snapshotFlow { state.isScrollInProgress }.collect { if (!it && state.layoutInfo.totalItemsCount > 0) stick = !state.canScrollForward }
+    }
+    // a picture that finishes loading grows the list; stay at the latest
+    val loaded = list.sumOf { m -> m.files.count { model.images[it.id] != null } }
+    LaunchedEffect(loaded) { if (stick && list.isNotEmpty()) toEnd() }
+    LaunchedEffect(model.notice) { if (model.notice.isNotEmpty()) { delay(6000); model.notice = "" } }
     val conv = model.conversations.firstOrNull { it.id == id }
     var details by remember(id) { mutableStateOf(false) }
     if (details && conv != null) DetailsDialog(model, conv) { details = false }
     val pal = LocalPal.current
+    val startHuddle = rememberStartHuddle(model)
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         if (!wide) Box(Modifier.size(48.dp).tap("Conversations") { onMenu() }, contentAlignment = Alignment.Center) { Ic(R.drawable.ic_menu, pal.text, 22.dp) }
         else Spacer(Modifier.width(12.dp))
@@ -596,7 +691,6 @@ private fun ColumnScope.Chat(model: ConnectModel, wide: Boolean, onMenu: () -> U
             Ic(R.drawable.ic_chevron, pal.muted, 16.dp)
         }
         val active = model.huddles[id].orEmpty().size
-        val startHuddle = rememberStartHuddle(model)
         if (model.call == null) Row(Modifier.heightIn(min = 48.dp).tap(if (active > 0) "Join huddle ($active)" else "Start huddle") { startHuddle(id, false) }.padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Ic(R.drawable.ic_headphones, if (active > 0) pal.primary else pal.text, 22.dp)
@@ -608,8 +702,12 @@ private fun ColumnScope.Chat(model: ConnectModel, wide: Boolean, onMenu: () -> U
         Box(Modifier.size(48.dp).tap("Details") { details = true }, contentAlignment = Alignment.Center) { Ic(R.drawable.ic_info, pal.text, 22.dp) }
     }
     if (conv != null && conv.topic.isNotEmpty()) Text(conv.topic, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), style = MaterialTheme.typography.bodySmall, color = pal.muted)
+    // under a one-to-one chat's name: when they were last here
+    val other = conv?.takeIf { it.kind == "dm" && it.memberIds.size == 2 }?.memberIds?.firstOrNull { it != model.me?.id }
+    if (other != null && model.dot(other) == "offline") LastSeen(model.directory[other]?.lastSeenAt.orEmpty(), Modifier.padding(horizontal = 16.dp, vertical = 2.dp), MaterialTheme.typography.bodySmall)
     HorizontalDivider(color = pal.border)
     val today = LocalDate.now(ZoneId.systemDefault())
+    val joinAt = if (model.call != null || model.huddles[id].isNullOrEmpty()) null else list.lastOrNull { it.kind.startsWith("huddle") }?.takeIf { it.kind == "huddle_started" }?.id
     if (!model.online) Text("Reconnecting… new messages may be late", Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
     if (model.messages[id] == null && model.error.isEmpty()) Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(Modifier.size(28.dp))
@@ -633,7 +731,10 @@ private fun ColumnScope.Chat(model: ConnectModel, wide: Boolean, onMenu: () -> U
                     Text("New messages", Modifier.fillMaxWidth().padding(vertical = 6.dp), color = LocalPal.current.errorText,
                         style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
                 }
-                if (m.system) Text(m.body, Modifier.padding(vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
+                if (m.system) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(m.body, Modifier.weight(1f, fill = false).padding(vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
+                    if (m.id == joinAt) Button({ startHuddle(id, false) }, Modifier.padding(start = 12.dp)) { Text("Join huddle") }
+                }
                 else MessageRow(model, m, header = !continues(prev, prevAt, m, when_), inThread = false)
             }
         }

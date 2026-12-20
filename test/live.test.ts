@@ -326,3 +326,26 @@ it("catch-up skips a thread or conversation I can no longer see instead of recon
   expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "loaded" }));
   expect(FakeSocket.all).toHaveLength(1); // no close-and-reconnect
 });
+
+it("a change to a message that is not loaded does not add it", () => {
+  const msg = (id: number, body: string) => ({ id, conversationId: 1, userId: 2, body, createdAt: "2026-01-05T10:00:00Z", editedAt: null, deletedAt: null, clientId: null });
+  let s = reduce(initialState(user), { type: "messages", conversationId: 1, messages: [msg(50, "new")] });
+  s = reduce(s, { type: "message/patch", message: msg(1, "old, now kept") });
+  s = reduce(s, { type: "message/patch", message: msg(50, "new, edited") });
+  expect(s.messages.get(1)!.map((m) => m.body)).toEqual(["new, edited"]);
+});
+
+it("a message.updated event patches, it never adds", () => {
+  const { dispatch } = setup([msg(10)]);
+  last().open();
+  last().onmessage?.({ data: JSON.stringify({ type: "message.updated", message: msg(1) }) } as never);
+  expect(dispatch).toHaveBeenCalledWith({ type: "message/patch", message: expect.objectContaining({ id: 1 }) });
+  expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "message/new" }));
+});
+
+it("tells the server I am here when the mouse moves", () => {
+  setup([]);
+  last().open();
+  window.dispatchEvent(new MouseEvent("mousemove"));
+  expect(last().sent).toContainEqual({ type: "active" });
+});

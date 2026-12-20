@@ -25,6 +25,8 @@ pub struct User {
     pub status_expires_at: Option<String>,
     #[serde(rename = "deactivatedAt", default)]
     pub deactivated_at: Option<String>,
+    #[serde(rename = "lastSeenAt", default)]
+    pub last_seen_at: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -196,6 +198,8 @@ pub struct Message {
     pub also_in_channel: bool,
     #[serde(default)]
     pub preview: Option<Preview>,
+    #[serde(default)]
+    pub kept: bool, // marked to stay past the 30-day removal
 }
 
 /// What the live connection can tell us.
@@ -206,7 +210,7 @@ pub enum Live {
     Reacted { message: i64, emoji: String, user: i64, added: bool },
     Pinned { conversation: i64, message: i64, added: bool },
     Typing { conversation: i64, user: i64 },
-    Presence { user: i64, status: String }, // "online", "away" or "offline"
+    Presence { user: i64, status: String, last_seen_at: Option<String> }, // "online", "away" or "offline"
     Refresh, // a conversation, a person or its members changed: reload the lists
     Sections,
     Scheduled,
@@ -313,9 +317,10 @@ impl Api {
     }
 
     /// Uploads one file to a conversation; the returned id goes into `send`'s `files`.
-    /// shortcut: the whole file is read into memory (the server allows 100 MB); stream it if people send much more.
+    /// The whole file is read into memory: at most 50 MB, the server's limit.
     pub fn upload(&self, conversation: i64, path: &std::path::Path) -> Result<FileRef, String> {
         let name = path.file_name().and_then(|n| n.to_str()).ok_or("That file has no usable name")?;
+        if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > 50 * 1024 * 1024 { return Err("Files can be at most 50 MB".into()) }
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         let mime = mime_guess::from_path(path).first_or_octet_stream();
         let boundary = format!("----connect{}", uuid::Uuid::new_v4().simple());
@@ -368,6 +373,13 @@ impl Api {
         read(self.agent.delete(&format!("{}/messages/{message}/preview", self.base))
             .header("Authorization", format!("Bearer {}", self.token)).header("X-Client", "app")
             .call().map_err(|e| e.to_string())?)
+    }
+
+    pub fn keep(&self, message: i64, keep: bool) -> Result<Message, String> {
+        let url = format!("{}/messages/{message}/keep", self.base);
+        let auth = format!("Bearer {}", self.token);
+        read(if keep { self.agent.put(&url).header("Authorization", &auth).header("X-Client", "app").send_empty() }
+             else { self.agent.delete(&url).header("Authorization", &auth).header("X-Client", "app").call() }.map_err(|e| e.to_string())?)
     }
 
     fn bytes(&self, path: &str) -> Result<Vec<u8>, String> {
@@ -433,7 +445,12 @@ impl Api {
             _ => Ok(()),
         }.map_err(|e| e.to_string())?;
         on_open();
+        let mut said: Option<std::time::Instant> = None; // when I last told the server someone is at this computer
         loop {
+            if says_active(said.map(|t| t.elapsed()), idle()) {
+                ws.send(tungstenite::Message::text(r#"{"type":"active"}"#)).map_err(|e| e.to_string())?;
+                said = Some(std::time::Instant::now());
+            }
             while let Ok(text) = outgoing.try_recv() { ws.send(tungstenite::Message::text(text)).map_err(|e| e.to_string())? }
             match ws.read() {
                 Ok(message) => {
@@ -451,6 +468,22 @@ impl Api {
             }
         }
     }
+}
+
+/// Time since the last key press or mouse movement anywhere on this computer, not only in this window.
+fn idle() -> std::time::Duration {
+    #[repr(C)] struct LastInput { size: u32, time: u32 }
+    #[link(name = "user32")] unsafe extern "system" { fn GetLastInputInfo(info: *mut LastInput) -> i32; }
+    #[link(name = "kernel32")] unsafe extern "system" { fn GetTickCount() -> u32; }
+    let mut last = LastInput { size: 8, time: 0 };
+    if unsafe { GetLastInputInfo(&mut last) } == 0 { return std::time::Duration::MAX }
+    std::time::Duration::from_millis(unsafe { GetTickCount() }.wrapping_sub(last.time) as u64)
+}
+
+/// At most every 30 s, and only while the computer is in use; the server turns 5 quiet minutes into "away".
+fn says_active(since_said: Option<std::time::Duration>, idle: std::time::Duration) -> bool {
+    let tick = std::time::Duration::from_secs(30);
+    idle < tick && since_said.is_none_or(|t| t >= tick)
 }
 
 /// The password and token must not cross the network in the clear; plain http is for a local test server only.
@@ -486,7 +519,7 @@ pub fn parse_live(text: &str) -> Option<Live> {
         "group.updated" | "group.deleted" => Some(Live::Groups),
         "reminder" => serde_json::from_value(v["reminder"]["message"].clone()).ok().map(Live::Reminder),
         "bookmarks.changed" => Some(Live::Bookmarks(v["conversationId"].as_i64()?)),
-        "presence" => Some(Live::Presence { user: v["userId"].as_i64()?, status: v["status"].as_str()?.into() }),
+        "presence" => Some(Live::Presence { user: v["userId"].as_i64()?, status: v["status"].as_str()?.into(), last_seen_at: v["lastSeenAt"].as_str().map(Into::into) }),
         "typing" => Some(Live::Typing { conversation: v["conversationId"].as_i64()?, user: v["userId"].as_i64()? }),
         _ => None,
     }
@@ -742,5 +775,19 @@ mod tests {
         apply_reaction(&mut list, "x", 1, false);
         apply_reaction(&mut list, "x", 2, false);
         assert!(list.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod presence_tests {
+    use std::time::Duration;
+
+    #[test]
+    fn says_active_only_while_someone_is_at_the_computer() {
+        let s = Duration::from_secs;
+        assert!(super::says_active(None, s(1)));
+        assert!(super::says_active(Some(s(600)), s(0))); // back from away: told at once
+        assert!(!super::says_active(Some(s(5)), s(0))); // not more than once per 30 s
+        assert!(!super::says_active(None, s(300)));
     }
 }

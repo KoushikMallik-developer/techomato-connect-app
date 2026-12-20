@@ -35,6 +35,7 @@ export function sendMessage(dispatch: Dispatch<Action>, conv: Conversation, mess
 type Option = { label: string; token: string; note?: string; emoji?: boolean };
 type Upload = { key: string; name: string; size: number; progress: number; preview?: string; file?: FileInfo; error?: string; ctl: AbortController };
 const MAX_FILES = 10;
+const MAX_FILE_BYTES = 50 * 1024 * 1024; // the server's limit: say so before sending any of it
 const TOKEN = /<@\d{1,15}>|<!(?:here|channel)>|<!group:\d{1,15}>/g;
 
 export default function Composer({ state, conv, dispatch, editing, onEdit, parentId }: {
@@ -135,7 +136,9 @@ export default function Composer({ state, conv, dispatch, editing, onEdit, paren
       const ctl = new AbortController();
       const set = (patch: Partial<Upload>) => setUploads((l) => l.map((u) => (u.key === key ? { ...u, ...patch } : u)));
       const preview = /^image\/(png|jpeg|gif|webp)$/.test(f.type) ? URL.createObjectURL(f) : undefined;
-      setUploads((l) => [...l, { key, name: f.name, size: f.size, progress: 0, preview, ctl }]);
+      const error = f.size > MAX_FILE_BYTES ? "Larger than 50 MB" : undefined;
+      setUploads((l) => [...l, { key, name: f.name, size: f.size, progress: 0, preview, ctl, error }]);
+      if (error) continue;
       uploadFile(conv.id, f, (progress) => set({ progress }), ctl.signal).then(
         (file) => set({ file, progress: 1 }),
         (e) => set({ error: e instanceof Error ? e.message : "Upload failed" }),

@@ -127,7 +127,9 @@ export function connectLive(
         const m: Message = e.message;
         const inList = !m.parentId || m.alsoInChannel;
         if (inList && synced && getState().messages.has(m.conversationId)) mark.set(m.conversationId, Math.max(mark.get(m.conversationId) ?? 0, m.id));
-        if (e.type === "message.created" && m.userId !== getState().me.id) onNewMessage(m);
+        // a changed message only updates what is loaded: adding an old one would leave a hole above the latest page
+        if (e.type !== "message.created") return dispatch({ type: "message/patch", message: m });
+        if (m.userId !== getState().me.id) onNewMessage(m);
         return dispatch({ type: "message/new", message: m });
       }
       case "thread.updated":
@@ -178,7 +180,7 @@ export function connectLive(
       case "member.left":
         return dispatch({ type: "member", conversationId: e.conversationId, userId: e.userId, joined: e.type === "member.joined" });
       case "presence":
-        return dispatch({ type: "presence", userId: e.userId, presence: e.status });
+        return dispatch({ type: "presence", userId: e.userId, presence: e.status, lastSeenAt: e.lastSeenAt });
       case "typing":
         return dispatch({ type: "typing", conversationId: e.conversationId, userId: e.userId, until: Date.now() + TYPING_MS });
       case "read":
@@ -230,15 +232,15 @@ export function connectLive(
     lastActive = now;
     send?.({ type: "active" });
   };
-  window.addEventListener("focus", active);
-  window.addEventListener("keydown", active);
+  // shortcut: a page only sees input inside itself; Chrome's IdleDetector (asks permission) would see the whole computer.
+  const input = ["focus", "keydown", "mousemove", "mousedown", "wheel", "touchstart"];
+  input.forEach((e) => window.addEventListener(e, active, { passive: true }));
   open();
 
   return () => {
     closed = true;
     clearTimeout(timer);
-    window.removeEventListener("focus", active);
-    window.removeEventListener("keydown", active);
+    input.forEach((e) => window.removeEventListener(e, active));
     send = null;
     ws?.close();
   };

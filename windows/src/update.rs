@@ -24,11 +24,23 @@ fn parse(v: &str) -> [u64; 3] {
 
 pub fn newer(current: &str, latest: &str) -> bool { parse(latest) > parse(current) }
 
+/// GitHub's Markdown as plain text: no links to the diff or to pull requests, no heading or bold marks.
+fn plain(body: &str) -> String {
+    let lines: Vec<String> = body.lines().map(str::trim).filter(|l| !l.starts_with("**Full Changelog**") && !l.starts_with("<!--")).map(|l| {
+        // " by @someone in https://…/pull/1" is how GitHub ends each line; any other link is the writer's own
+        let l = match l.rsplit_once(" in https://") { Some((head, url)) if !url.contains(' ') && url.contains("/pull/") => head.rsplit_once(" by @").map_or(head, |(t, _)| t), _ => l };
+        let heading = l.trim_start_matches('#');
+        let l = if heading.len() < l.len() && heading.starts_with(' ') { heading.trim_start() } else { l };
+        match l.strip_prefix("* ").or_else(|| l.strip_prefix("- ")) { Some(item) => format!("• {item}"), None => l.into() }.replace("**", "")
+    }).collect();
+    lines.join("\n").trim().into()
+}
+
 /// The release as an update, if it is newer and its installer is already attached (a release is created before its files are uploaded).
 fn pick(r: Release, current: &str) -> Option<Found> {
     if !newer(current, &r.tag_name) { return None }
     let a = r.assets.into_iter().find(|a| a.name.ends_with("-setup.exe"))?;
-    Some(Found { version: r.tag_name.trim_start_matches('v').into(), notes: r.body.unwrap_or_default(), url: a.browser_download_url })
+    Some(Found { version: r.tag_name.trim_start_matches('v').into(), notes: plain(&r.body.unwrap_or_default()), url: a.browser_download_url })
 }
 
 fn agent(secs: u64) -> ureq::Agent { ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(secs))).build().into() }
@@ -68,6 +80,15 @@ mod tests {
         assert!(!newer("1.2.3", "1.2.3"));
         assert!(!newer("1.2.3", "1.2.2"));
         assert!(!newer("1.2.3", "garbage"));
+    }
+
+    #[test]
+    fn shows_release_notes_without_markdown() {
+        let generated = "## What's Changed\r\n* Fix login by @ana in https://github.com/o/r/pull/1\r\n\r\n**Full Changelog**: https://github.com/o/r/compare/v1...v2";
+        assert_eq!(plain(generated), "What's Changed\n• Fix login");
+        assert_eq!(plain("**Full Changelog**: https://github.com/o/r/compare/v1...v2"), "");
+        assert_eq!(plain("Fixes #3 in the **thread** panel"), "Fixes #3 in the thread panel");
+        assert_eq!(plain("See what changed in https://connect.techomato.com"), "See what changed in https://connect.techomato.com");
     }
 
     #[test]

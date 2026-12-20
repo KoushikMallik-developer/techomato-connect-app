@@ -11,7 +11,7 @@ import TypingIndicator from "../components/TypingIndicator";
 import Sidebar from "../components/Sidebar";
 import GroupsDialog from "../components/GroupsDialog";
 import ListView, { type ListKind, type View } from "../components/ListView";
-import { PeopleView, ProfileCard, ProfileDialog } from "../components/Profile";
+import { LastSeen, PeopleView, ProfileCard, ProfileDialog } from "../components/Profile";
 import { DmsView, DraftsView, FilesView, ShortcutsDialog, UnreadsView } from "../components/Views";
 import BookmarksBar from "../components/Bookmarks";
 import { ConfirmHost } from "../components/Confirm";
@@ -466,6 +466,11 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
                 ))}
               </div>
               {current.topic && <p className="topic">{current.topic}</p>}
+              {(() => {
+                const other = current.kind === "dm" && current.memberIds.length === 2 ? current.memberIds.find((id) => id !== state.me.id) : undefined;
+                const at = other !== undefined && dotOf(state, other) === "offline" ? state.users.get(other)?.lastSeenAt : null;
+                return at && <p className="topic"><LastSeen iso={at} /></p>;
+              })()}
             </header>
             <div className="conv-tabs">
               <button className="conv-tab active" aria-current="page"><Icon name="message" size={16} /> Messages</button>
@@ -474,7 +479,8 @@ export default function Workspace({ user, onSignedOut }: { user: Me; onSignedOut
             </div>
             <BookmarksBar conv={current} version={state.bookmarksVersion} />
             <MessageList key={current.id} state={state} conv={current} dispatch={dispatch} covered={side === "huddle"} onDetails={setDetails} onEdit={setEditing} onReply={(m) => setThread({ convId: current.id, parentId: m.id })}
-              editingId={editing?.conversationId === current.id ? editing.id : null} jumpTo={jumpTo} onJumped={() => setJumpTo(null)} />
+              editingId={editing?.conversationId === current.id ? editing.id : null} jumpTo={jumpTo} onJumped={() => setJumpTo(null)}
+              onJoin={state.me.features?.huddles && !current.archivedAt && !inThisHuddle ? () => void startHuddle(current.id, false) : undefined} />
             <Composer key={`c${current.id}${side === "huddle" ? "h" : ""}`} state={state} conv={current} dispatch={dispatch} editing={null} onEdit={setEditing} />
             <TypingIndicator state={state} conversationId={current.id} />
           </>

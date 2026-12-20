@@ -50,6 +50,17 @@ fun plan(known: Boolean, mine: Boolean, isOpen: Boolean) = when {
     else -> Plan.Unread
 }
 
+/** On coming back: reload after a dropped connection, or when the open chat got something meanwhile. */
+fun mustCatchUp(stale: Boolean, openUnread: Int) = stale || openUnread > 0
+
+/** A chat is marked read only when asked for, on screen, and with unread counts that are up to date. */
+fun mayMarkRead(asked: Boolean, visible: Boolean, countsKnown: Boolean) = asked && visible && countsKnown
+
+/** The unread number a reloaded list shows: none for the chat on screen, whose "read" may still be on its way. */
+fun shownUnread(id: Long, unread: Int, open: Long?, visible: Boolean, kept: Long?) = if (id == open && visible && id != kept) 0 else unread
+
+private const val LEAVE_AFTER_MS = 8_000L // how long off screen before the connection goes
+
 fun User?.pausedNow() = this?.pausedUntil.orEmpty().let { it.isNotEmpty() && runCatching { Instant.parse(it).isAfter(Instant.now()) }.getOrDefault(false) }
 
 /** Only a rejected session ends the saved sign-in; a 5xx or no network must not. */
@@ -65,13 +76,15 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
     val typing = mutableStateMapOf<Pair<Long, Long>, Long>() // (conversation, person) -> when they last typed, in ms
     private var typedAt = 0L
     val images = mutableStateMapOf<Long, ImageBitmap?>() // pictures already fetched; null while loading or when it failed
-    var notice by mutableStateOf("") // a calm message, e.g. a download starting
+    var notice by mutableStateOf("") // a calm message, e.g. a reminder; the chat clears it after a few seconds
     var thread by mutableStateOf<Message?>(null) // the message whose replies are open
     var replies by mutableStateOf(listOf<Message>())
     var editing by mutableStateOf<Message?>(null) // the message being edited in the composer
     val pinned = mutableStateMapOf<Long, Set<Long>>() // per conversation, the ids of pinned messages
     var saved by mutableStateOf(setOf<Long>())
     var dividerAfter by mutableStateOf<Long?>(null) // last message I had read when I opened this conversation with unread ones
+    var viewing by mutableStateOf<FileRef?>(null) // the picture open full screen
+    var arrived by mutableStateOf<Long?>(null) // the conversation whose fresh messages are in, first unread included
     var online by mutableStateOf(true) // false while the live connection is down, so people know messages may be late
     var restoring by mutableStateOf(false) // a saved session is being checked: show a spinner, not the sign-in form
     var error by mutableStateOf("")
@@ -113,8 +126,18 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
     var notificationOpens by mutableStateOf(0) // counts those, so the phone layout can close the conversation list over them
     private var api: Api? = null
     private var socket: WebSocket? = null
+    private var leaving: kotlinx.coroutines.Job? = null
+    private var hidden = false // the app left the screen and has not caught up since
+    private var hiddenAt = 0L
+    private var keptUnread: Long? = null // "Mark unread" on the open chat: coming back must not undo it
+    var visit by mutableStateOf(0) // goes up when the open chat should be scrolled into place again
+    private var stale = false // events were missed: the chat list and its unread counts may be out of date
 
     init {
+        // "active" while the app is on screen, or a long read would show me away
+        viewModelScope.launch { while (true) { delay(30_000); if (Visible.on) socket?.send("""{"type":"active"}""") } }
+        // a huddle that ends while the app is in the background takes the connection with it
+        viewModelScope.launch { androidx.compose.runtime.snapshotFlow { call == null }.collect { if (it && !Visible.on) shown(false) } }
         val old = prefs.getString("server", null) // older builds saved the server at every sign-in
         if (old != null) prefs.edit().remove("server").apply()
         if (!keepToken(old)) forget()
@@ -150,6 +173,7 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
         me = user
         conversations = list
         people = users.associate { it.id to it.displayName }
+        users.forEach { directory[it.id] = it } // profile cards and "last seen" read this
         connect(session)
         Push.register(getApplication())
         open(null)
@@ -158,8 +182,50 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
         loadSections()
     }
 
+    /** Android shows me online only while the app is open: the connection goes with it (push still notifies). A huddle keeps it. */
+    fun shown(on: Boolean) {
+        leaving?.cancel() // a waiting disconnect, or a catch-up for a visit that is already over
+        val session = api ?: return
+        if (!on) {
+            hidden = true
+            hiddenAt = android.os.SystemClock.elapsedRealtime()
+            // a file picker or a quick look elsewhere is not leaving
+            if (call == null) leaving = viewModelScope.launch { delay(LEAVE_AFTER_MS); disconnect() }
+            return
+        }
+        // `delay` stands still while the phone sleeps, so the disconnect above may not have run
+        if (hidden && call == null && android.os.SystemClock.elapsedRealtime() - hiddenAt >= LEAVE_AFTER_MS) disconnect()
+        val dropped = socket == null
+        if (dropped) connect(session)
+        if (!hidden) return
+        hidden = false
+        leaving = viewModelScope.launch {
+            if (dropped) delay(1500) // the server needs a moment to register the new socket; then catch up
+            if (api !== session || !mustCatchUp(stale, conversations.firstOrNull { it.id == open }?.unread ?: 0)) return@launch
+            stale = true // the line needs the server's counts
+            catchUp()
+        }
+    }
+
+    private fun disconnect() {
+        val old = socket
+        socket = null
+        stale = true
+        old?.cancel()
+    }
+
+    /** Reloads what may have changed unseen. Cut short before this, `stale` stays set and the next return retries. */
+    private fun catchUp() {
+        open(open, reading = open != keptUnread)
+        thread?.let { openThread(it) }
+        reloadConversations()
+    }
+
     private fun connect(session: Api) {
         socket?.cancel()
+        socket = null
+        if (!Visible.on && call == null) { stale = true; return } // closed while loading: `shown` connects
+        presence.clear() // the server sends who is around to each new connection
         var mine: WebSocket? = null
         mine = session.listen(
             onOpen = { viewModelScope.launch { if (api === session) online = true } },
@@ -167,14 +233,15 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
             onClosed = { code ->
                 viewModelScope.launch {
                     if (code == SIGNED_OUT) signOut()
-                    else if (api === session) {
+                    else if (api === session && socket === mine) { // not one I closed myself
                         online = false
+                        stale = true
                         delay(3000)
                         // reconnect, and catch up on what was missed
-                        if (api === session) {
+                        if (api === session && socket === mine) {
                             connect(session)
                             delay(3000) // the server needs a moment to register the new socket; reload after it
-                            if (api === session) open(open)
+                            if (api === session) catchUp()
                         }
                     }
                 }
@@ -195,8 +262,10 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
         if (reloading) { reloadAgain = true; return }
         reloading = true
         viewModelScope.launch {
-            io { session.conversations() to session.users() }.onSuccess { (list, users) ->
-                conversations = list
+            io { Triple(session.conversations(), session.users(), runCatching { session.huddles() }.getOrNull()) }.onSuccess { (list, users, running) ->
+                running?.let { huddles.clear(); huddles.putAll(it) }
+                stale = false
+                conversations = list.map { it.copy(unread = shownUnread(it.id, it.unread, open, Visible.on, keptUnread)) }
                 users.firstOrNull { it.id == me?.id }?.let { me = it }
                 people = users.associate { it.id to it.displayName }
                 users.forEach { directory[it.id] = it }
@@ -222,7 +291,11 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
                 loadPins(e.conversationId)
             }
             Live.Refresh -> reloadConversations()
-            is Live.Presence -> presence[e.userId] = e.status
+            is Live.Presence -> {
+                // going offline: the people list still holds the time from when it was fetched
+                if (e.lastSeenAt.isNotEmpty()) directory[e.userId]?.let { directory[e.userId] = it.copy(lastSeenAt = e.lastSeenAt) }
+                presence[e.userId] = e.status
+            }
             is Live.HuddleUpdated -> {
                 if (e.userIds.isEmpty() || me?.id in e.userIds) { if (ringing?.first == e.conversationId) ringing = null } // answered, or the caller hung up
                 if (e.userIds.isEmpty()) huddles.remove(e.conversationId) else huddles[e.conversationId] = e.userIds
@@ -262,7 +335,7 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val conv = conversations.firstOrNull { it.id == m.conversationId }
-        when (plan(conversations.any { it.id == m.conversationId }, m.userId == me?.id, m.conversationId == open)) {
+        when (plan(conversations.any { it.id == m.conversationId }, m.userId == me?.id, m.conversationId == open && Visible.on)) {
             Plan.Reload -> { reloadConversations(); return } // a new DM or channel
             Plan.MarkRead -> markRead(m.conversationId, m.id)
             Plan.Unread -> setUnread(m.conversationId) { it + 1 }
@@ -272,18 +345,39 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
         if (list.none { it.id == m.id }) messages[m.conversationId] = list + m
     }
 
-    fun open(id: Long?) {
+    /** [reading] false reloads without marking it read: the person did not just ask to see it. */
+    fun open(id: Long?, reading: Boolean = true) {
         if (id != open) dividerAfter = conversations.firstOrNull { it.id == id && it.unread > 0 }?.lastReadId // a reconnect reopens the same one: keep the line
+        if (id != open) { arrived = null; viewing = null }
         open = id
+        if (reading) keptUnread = null
         val session = api ?: return
         if (id == null) return
         error = ""
-        setUnread(id) { 0 }
+        val behind = stale
+        if (mayMarkRead(reading, Visible.on, !behind)) setUnread(id) { 0 }
         loadPins(id)
         loadBookmarks(id)
+        val known = dividerAfter
         viewModelScope.launch {
-            io { session.messages(id) }
-                .onSuccess { messages[id] = it; hasOlder[id] = it.size >= PAGE; if (open == id) it.lastOrNull()?.let { m -> markRead(id, m.id) } }
+            // a tapped notification gets here before the list is reloaded: ask where the unread ones start
+            val counts = if (behind) io { session.conversations() }.getOrNull() else null
+            val unread = counts?.firstOrNull { it.id == id && it.unread > 0 }
+            if (unread != null && open == id) { dividerAfter = unread.lastReadId; arrived = null; visit++ }
+            val after = unread?.lastReadId ?: known
+            val countsKnown = !behind || counts != null
+            io {
+                var list = session.messages(id)
+                var more = list.size >= PAGE
+                // the first unread may be further back: fetch until it is in (at most 1,000 messages)
+                while (after != null && more && list.first().id > after && list.size < 10 * PAGE) {
+                    val page = session.messages(id, list.first().id)
+                    more = page.size >= PAGE
+                    list = page + list
+                }
+                list to more
+            }
+                .onSuccess { (list, more) -> messages[id] = list; hasOlder[id] = more; if (open == id) { arrived = id; if (mayMarkRead(reading, Visible.on, countsKnown)) { setUnread(id) { 0 }; list.lastOrNull()?.let { m -> markRead(id, m.id) } } } }
                 .onFailure { error = it.message ?: "Could not load messages" }
         }
     }
@@ -298,6 +392,7 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { io { session.convFiles(id) }.onSuccess { convFiles[id] = it } }
     }
     fun follow(m: Message, on: Boolean) = act(if (on) "PUT" else "DELETE", "/messages/${m.id}/follow") { following[m.id] = on }
+    fun keep(m: Message, on: Boolean) = act(if (on) "PUT" else "DELETE", "/messages/${m.id}/keep") // message.updated brings it back
     fun removePreview(m: Message) = act("DELETE", "/messages/${m.id}/preview")
 
     private fun loadBookmarks(id: Long) {
@@ -514,7 +609,10 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
         val origin = "https://connect." + SERVER.removePrefix("https://connect-api.")
         return if (m.parentId != null && !m.alsoInChannel) "$origin/#/c/${m.conversationId}/t/${m.parentId}" else "$origin/#/c/${m.conversationId}/m/${m.id}"
     }
-    fun markUnread(m: Message) = act("POST", "/conversations/${m.conversationId}/unread", JSONObject().put("messageId", m.id)) { reloadConversations() }
+    fun markUnread(m: Message) {
+        if (m.conversationId == open) keptUnread = open
+        act("POST", "/conversations/${m.conversationId}/unread", JSONObject().put("messageId", m.id)) { reloadConversations() }
+    }
     /** Posts the message, quoted with who wrote it and where, into another conversation. */
     fun forward(m: Message, to: Long, note: String) {
         val quote = (m.body.ifEmpty { "(a file)" }).take(4000).lines().joinToString("\n") { "> $it" }
@@ -659,7 +757,8 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
             }
         }
         val mime = resolver.getType(uri) ?: "application/octet-stream"
-        error = ""
+        error = if (size > 50 * 1024 * 1024) "Files can be at most 50 MB" else ""
+        if (error.isNotEmpty()) return
         uploading = uploading + conversationId
         viewModelScope.launch {
             io { session.upload(conversationId, name, mime, size) { resolver.openInputStream(uri) ?: error("Could not read that file") } }
@@ -696,7 +795,7 @@ class ConnectModel(app: Application) : AndroidViewModel(app) {
             .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, f.name.substringAfterLast('/').ifBlank { "file" })
         session.headers().forEach { (k, v) -> request.addRequestHeader(k, v) }
         getApplication<Application>().getSystemService(DownloadManager::class.java).enqueue(request)
-        notice = "Downloading ${f.name}…"
+        android.widget.Toast.makeText(getApplication(), "Downloading ${f.name}…", android.widget.Toast.LENGTH_SHORT).show() // goes away by itself, over any screen
     }
 
     fun closeThread() { thread = null; replies = listOf() }

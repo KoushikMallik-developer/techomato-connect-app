@@ -367,6 +367,7 @@ pub fn card(ui: &mut egui::Ui, ctx: &egui::Context, s: &Session, id: i64, go: &m
                     slack::Dot::Offline => { ui.painter().circle_stroke(r.center(), 3.5, egui::Stroke::new(1.5, pal.muted)); }
                 }
                 ui.label(if dot == slack::Dot::Huddle { "In a huddle" } else { presence_word(presence_of(s, id)) });
+                if let (slack::Dot::Offline, Some(at)) = (dot, u.last_seen_at.as_deref().and_then(text::local)) { ui.weak(format!("\u{b7} {}", text::last_seen(at, chrono::Local::now()))); ctx.request_repaint_after(std::time::Duration::from_secs(60)); }
             });
             let text = u.status_text.as_deref().filter(|t| !t.is_empty());
             if text.is_some() || u.status_emoji.is_some() { ui.label(format!("{} {}", u.status_emoji.as_deref().unwrap_or(""), text.unwrap_or(""))); }

@@ -37,7 +37,7 @@ enum Event {
     Me(User), // my own settings changed (away, pause)
     MoreFiles(Vec<api::FileRow>), // the next page of the Files list
     ConvFiles(i64, Vec<api::FileRow>), // the files of one conversation, for its Details
-    Presence(i64, String),
+    Presence(i64, String, Option<String>), // person, status, when they were last here (with "offline")
     Photo(i64, Option<egui::ColorImage>),
     Unread(Conversation), // a conversation marked unread from a message
     Done, // an action went through; the live connection brings the change itself
@@ -86,6 +86,7 @@ enum Act {
     Edit(Message),
     Delete(i64),
     Pin(i64, i64, bool), // conversation, message, pin or unpin
+    Keep(i64, bool),
     Save(i64, bool),
     Copy(String),
     LoadImage(i64),
@@ -169,6 +170,8 @@ struct Session {
     saved: HashSet<i64>,
     older: HashMap<i64, bool>, // whether a conversation may have messages before the ones loaded
     divider: Option<i64>, // the last message I had read when I opened this conversation with unread ones: "New messages" goes after it
+    placing: bool, // just switched conversations: still fetching where reading starts
+    place: bool, // scroll there on the next frame: the first unread, else the latest
     drafts: HashMap<i64, String>, // one unsent message per conversation, as on the web
     online: bool, // false while the live connection is down, so people know messages may be late
     reloading: bool, // one list reload at a time; a message that arrives meanwhile asks for one more
@@ -268,6 +271,7 @@ impl App {
         if s.open != Some(id) { // a reconnect reopens the same conversation: keep the line where it is
             s.divider = s.conversations.iter().find(|c| c.id == id && c.unread > 0).map(|c| c.last_read_id.unwrap_or(0));
         }
+        if s.open != Some(id) || s.view.is_some() { s.placing = true }
         s.open = Some(id);
         s.view = None;
         if matches!(s.dialog, Some(Dialog::Search { .. })) { s.dialog = None }
@@ -284,6 +288,23 @@ impl App {
             Err(e) => Event::Failed(e),
         });
         self.load_bookmarks(ctx, id);
+    }
+
+    /// After a page of messages for a conversation just opened: fetch older ones until the first unread is in, then scroll.
+    fn settle(&mut self, ctx: &egui::Context, id: i64) {
+        let Some(s) = self.session.as_mut() else { return };
+        if !s.placing || s.open != Some(id) { return }
+        let list = s.messages.get(&id);
+        match further_back(s.divider, list.and_then(|l| l.first()).map(|m| m.id), s.older.get(&id) == Some(&true), list.map_or(0, Vec::len)) {
+            Some(before) => {
+                let api = s.api.clone();
+                self.spawn(ctx, move || match api.get::<Vec<Message>>(&format!("/conversations/{id}/messages?limit={PAGE}&before={before}")) {
+                    Ok(m) => Event::Older(id, m),
+                    Err(e) => Event::Failed(e),
+                });
+            }
+            None => { s.placing = false; s.place = true }
+        }
     }
 
     fn load_bookmarks(&self, ctx: &egui::Context, id: i64) {
@@ -524,6 +545,7 @@ impl App {
                 let path = format!("/conversations/{conversation}/pins/{id}");
                 self.spawn(ctx, move || done(api.act(if add { "PUT" } else { "DELETE" }, &path, None)));
             }
+            Act::Keep(id, keep) => self.spawn(ctx, move || match api.keep(id, keep) { Ok(m) => Event::Changed(m), Err(e) => Event::Failed(e) }),
             Act::Save(id, add) => {
                 let path = format!("/saved/{id}");
                 self.spawn(ctx, move || match api.act(if add { "PUT" } else { "DELETE" }, &path, None) {
@@ -638,7 +660,7 @@ impl App {
                             Live::Pinned { conversation, message, added } => Event::Pinned { conversation, message, added },
                             Live::Typing { conversation, user } => Event::Typing { conversation, user },
                             Live::Refresh => Event::Reload,
-                            Live::Presence { user, status } => Event::Presence(user, status),
+                            Live::Presence { user, status, last_seen_at } => Event::Presence(user, status, last_seen_at),
                             Live::Sections => Event::SectionsStale,
                             Live::Scheduled => Event::ListsStale,
                             Live::Groups => Event::GroupsStale,
@@ -661,7 +683,7 @@ impl App {
                 });
                 self.session = Some(Session {
                     api: api.clone(), me, conversations: vec![], people: HashMap::new(),
-                    update: update::Status::Idle, next_update_check: Instant::now(), users: HashMap::new(), presence: HashMap::new(), photo_ver: HashMap::new(), open: None, messages: HashMap::new(), attach: HashMap::new(), uploading: HashSet::new(), typing: HashMap::new(), typed_at: None, socket: sock_tx, images: HashMap::new(), thread: None, replies: vec![], thread_draft: String::new(), editing: None, edit_text: String::new(), deleting: None, pinned: HashMap::new(), saved: HashSet::new(), older: HashMap::new(), divider: None, drafts: HashMap::new(), online: true, reloading: false, reload_again: false, dialog: None, details: false, topic_edit: (0, String::new()), bookmarks: HashMap::new(), pin_msgs: HashMap::new(), lists: Lists::default(), sections: vec![], groups: None, prefs: theme::Prefs::load(), huddles: HashMap::new(), call: None, ringing: None, toasted: 0, seen: None, rail: 0, only_unread: false, view: None, closed: HashSet::new(),
+                    placing: false, place: false, update: update::Status::Idle, next_update_check: Instant::now(), users: HashMap::new(), presence: HashMap::new(), photo_ver: HashMap::new(), open: None, messages: HashMap::new(), attach: HashMap::new(), uploading: HashSet::new(), typing: HashMap::new(), typed_at: None, socket: sock_tx, images: HashMap::new(), thread: None, replies: vec![], thread_draft: String::new(), editing: None, edit_text: String::new(), deleting: None, pinned: HashMap::new(), saved: HashSet::new(), older: HashMap::new(), divider: None, drafts: HashMap::new(), online: true, reloading: false, reload_again: false, dialog: None, details: false, topic_edit: (0, String::new()), bookmarks: HashMap::new(), pin_msgs: HashMap::new(), lists: Lists::default(), sections: vec![], groups: None, prefs: theme::Prefs::load(), huddles: HashMap::new(), call: None, ringing: None, toasted: 0, seen: None, rail: 0, only_unread: false, view: None, closed: HashSet::new(),
                 });
                 if let Some(s) = self.session.as_ref() { s.prefs.apply(ctx) }
                 let saved = api.clone();
@@ -690,17 +712,23 @@ impl App {
                 self.fetch_photos(ctx);
                 if let Some(id) = first { self.open(ctx, id) }
             }
-            Event::History(id, m) => if let Some(s) = self.session.as_mut() {
-                if let (true, Some(last)) = (s.open == Some(id), m.last()) { s.seen = Some((id, last.id)) }
-                s.older.insert(id, m.len() >= PAGE);
-                s.messages.insert(id, m);
-            },
-            Event::Older(id, mut m) => if let Some(s) = self.session.as_mut() {
-                s.older.insert(id, m.len() >= PAGE);
-                let list = s.messages.entry(id).or_default();
-                m.retain(|x| !list.iter().any(|y| y.id == x.id));
-                list.splice(0..0, m);
-            },
+            Event::History(id, m) => {
+                if let Some(s) = self.session.as_mut() {
+                    if let (true, Some(last)) = (s.open == Some(id), m.last()) { s.seen = Some((id, last.id)) }
+                    s.older.insert(id, m.len() >= PAGE);
+                    s.messages.insert(id, m);
+                }
+                self.settle(ctx, id);
+            }
+            Event::Older(id, mut m) => {
+                if let Some(s) = self.session.as_mut() {
+                    s.older.insert(id, m.len() >= PAGE);
+                    let list = s.messages.entry(id).or_default();
+                    m.retain(|x| !list.iter().any(|y| y.id == x.id));
+                    list.splice(0..0, m);
+                }
+                self.settle(ctx, id);
+            }
             Event::Nudge(m) => self.announce(ctx, &m, true),
             Event::Live(m) => { self.announce(ctx, &m, false); if let Some(s) = self.session.as_mut() {
                 if let (Some(parent), false) = (m.parent_id, m.also_in_channel) {
@@ -762,7 +790,11 @@ impl App {
             Event::Me(u) => { if let Some(s) = self.session.as_mut() { s.users.insert(u.id, u.clone()); s.me = u } self.fetch_photos(ctx) }
             Event::ConvFiles(id, f) => ctx.data_mut(|d| { d.insert_temp(egui::Id::new(("conv_files", id)), f); }),
             Event::MoreFiles(page) => if let Some(s) = self.session.as_mut() { s.lists.more_files = page.len() == 100; s.lists.files.extend(page) },
-            Event::Presence(user, status) => if let Some(s) = self.session.as_mut() { s.presence.insert(user, status); },
+            Event::Presence(user, status, seen_at) => if let Some(s) = self.session.as_mut() {
+                // going offline: the people list still holds the time from when it was fetched
+                if let Some((u, at)) = s.users.get_mut(&user).zip(seen_at) { u.last_seen_at = Some(at) }
+                s.presence.insert(user, status);
+            },
             Event::Photo(user, img) => if let Some(img) = img { let tex = ctx.load_texture(format!("photo-{user}"), img, Default::default()); ctx.data_mut(|d| d.insert_temp(egui::Id::new(("photo", user)), tex)); },
             Event::Unread(c) => if let Some(s) = self.session.as_mut() {
                 if s.open == Some(c.id) { s.divider = Some(c.last_read_id.unwrap_or(0)) }
@@ -1083,7 +1115,7 @@ impl App {
                 });
             });
         });
-        egui::Panel::left("nav").default_size(250.0).size_range(200.0..=380.0).frame(egui::Frame::new().fill(pal.side).inner_margin(egui::Margin::symmetric(8, 8))).show(ui, |ui| {
+        let nav = egui::Panel::left("nav").default_size(250.0).size_range(200.0..=380.0).frame(egui::Frame::new().fill(pal.side).inner_margin(egui::Margin::symmetric(8, 8))).show(ui, |ui| {
             if slack::new_message(ui, &pal) { s.dialog = Some(Dialog::NewDm { picked: HashSet::new(), filter: String::new() }) }
             ui.add_space(6.0);
             if slack::side_row(ui, Lead::Icon("inbox"), "All unreads", s.only_unread || unread_all > 0, s.only_unread, 0, &pal).clicked() { s.only_unread = !s.only_unread; s.rail = 0 }
@@ -1123,6 +1155,8 @@ impl App {
                 if s.rail == 0 && !s.only_unread && slack::side_row(ui, Lead::Icon("plus"), "Create a section", false, false, 0, &pal).clicked() { s.dialog = Some(Dialog::NewSection { name: String::new() }) }
             });
         });
+        let edge = nav.response.rect; // in Light the list and the chat are nearly the same white: a line keeps them apart
+        ui.painter().vline(edge.right() - 0.5, edge.y_range(), egui::Stroke::new(1.0, pal.border));
         // testing only (debug builds): CONNECT_SHOW=details|details2|lists3|profile|card|people|prefs|shortcuts|groups|sections|newchannel opens that screen once, so it can be photographed
         #[cfg(debug_assertions)]
         if let Ok(what) = std::env::var("CONNECT_SHOW") {
@@ -1344,7 +1378,13 @@ impl App {
             if let Some(c) = s.open.and_then(|id| s.conversations.iter().find(|c| c.id == id)) {
                 let full = name_of(c, s);
                 let plain = full.strip_prefix("# ").unwrap_or(&full).to_string();
-                let topic = c.topic.clone().filter(|t| !t.is_empty());
+                let topic = c.topic.clone().filter(|t| !t.is_empty()).or_else(|| {
+                    // under a one-to-one chat's name: when they were last here
+                    let other = c.member_ids.iter().copied().find(|id| *id != s.me.id).filter(|_| c.kind == "dm" && c.member_ids.len() == 2)?;
+                    if !matches!(library::dot_of(s, other), slack::Dot::Offline) { return None }
+                    ctx.request_repaint_after(Duration::from_secs(60)); // or a quiet window goes on saying "just now"
+                    Some(text::last_seen(text::local(s.users.get(&other)?.last_seen_at.as_deref()?)?, chrono::Local::now()))
+                });
                 let (cid, is_channel, private, starred) = (c.id, c.kind == "channel", c.is_private, c.starred);
                 let members: Vec<(i64, String)> = c.member_ids.iter().filter_map(|id| s.people.get(id).map(|n| (*id, n.clone()))).collect();
                 let member_count = c.member_count.unwrap_or(c.member_ids.len() as i64);
@@ -1362,18 +1402,29 @@ impl App {
                         toggle |= slack::icon_button(ui, "chevron", 14.0, pal.muted, "Details").clicked();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if in_huddle.is_none() {
-                                // as the web's .huddle-btn: a headphones icon and "Start huddle", or a green "Join huddle (n)" while others are in one
+                                // as the web's .huddle-group: a headphones "Start huddle" joined to a camera button, or a lone green "Join huddle (n)" while others are in one
                                 let live = active > 0;
                                 let label = if live { format!("Join huddle ({active})") } else { "Start huddle".into() };
                                 let text = ui.painter().layout_no_wrap(label, egui::FontId::new(13.0, slack::bold_family()), pal.text);
-                                let (r, resp) = ui.allocate_exact_size(egui::vec2(10.0 + 16.0 + 6.0 + text.size().x + 10.0, 28.0), egui::Sense::click());
-                                let (fill, ink, edge) = if live { (pal.primary, egui::Color32::WHITE, egui::Stroke::NONE) }
-                                    else { (if resp.hovered() { pal.raised } else { pal.bg }, pal.text, egui::Stroke::new(1.0, pal.border.lerp_to_gamma(pal.field, 0.5))) };
-                                ui.painter().rect(r, 6.0, fill, edge, egui::StrokeKind::Inside);
-                                slack::paint_icon(ui, "headphones", egui::pos2(r.left() + 10.0 + 8.0, r.center().y), 16.0, ink);
-                                ui.painter().galley(egui::pos2(r.left() + 10.0 + 16.0 + 6.0, r.center().y - text.size().y / 2.0), text, ink);
-                                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { gos.push(Go::StartHuddle(cid)) }
-                                if slack::icon_button(ui, "video", 18.0, pal.muted, "Start video call").clicked() { gos.push(Go::StartVideoHuddle(cid)) }
+                                let (main_w, video_w) = (10.0 + 16.0 + 6.0 + text.size().x + 10.0, if live { 0.0 } else { 34.0 });
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(main_w + video_w, 28.0), egui::Sense::hover());
+                                let (main, video) = r.split_left_right_at_x(r.left() + main_w);
+                                let resp = ui.interact(main, ui.id().with("huddle"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                let left = if live { egui::CornerRadius::same(6) } else { egui::CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 } };
+                                let (fill, ink) = if live { (pal.primary, egui::Color32::WHITE) } else { (if resp.hovered() { pal.raised } else { pal.bg }, pal.text) };
+                                ui.painter().rect_filled(main, left, fill);
+                                slack::paint_icon(ui, "headphones", egui::pos2(main.left() + 10.0 + 8.0, main.center().y), 16.0, ink);
+                                ui.painter().galley(egui::pos2(main.left() + 10.0 + 16.0 + 6.0, main.center().y - text.size().y / 2.0), text, ink);
+                                if resp.clicked() { gos.push(Go::StartHuddle(cid)) }
+                                if !live {
+                                    let cam = ui.interact(video, ui.id().with("video call"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Start a huddle with video");
+                                    ui.painter().rect_filled(video, egui::CornerRadius { nw: 0, sw: 0, ne: 6, se: 6 }, if cam.hovered() { pal.raised } else { pal.bg });
+                                    slack::paint_icon(ui, "video", video.center(), 16.0, pal.text);
+                                    let edge = egui::Stroke::new(1.0, pal.border.lerp_to_gamma(pal.field, 0.5));
+                                    ui.painter().rect_stroke(r, 6.0, edge, egui::StrokeKind::Inside);
+                                    ui.painter().vline(video.left(), r.y_range(), edge);
+                                    if cam.clicked() { gos.push(Go::StartVideoHuddle(cid)) }
+                                }
                             }
                             // as the web's .members button: a bordered pill with up to three 24 px tiles (a 2 px page-colour border, 6 px overlap) and the count
                             let shown: Vec<&(i64, String)> = members.iter().take(3).collect();
@@ -1432,6 +1483,11 @@ impl App {
                 let mut last_day = None;
                 let mut block: Option<(i64, chrono::DateTime<chrono::Local>)> = None;
                 let mut divided = s.divider.is_none();
+                let (place, mut placed) = (s.place, false);
+                // the line that opened the running huddle carries its Join button
+                let join_at = s.open.filter(|id| s.call.is_none() && s.huddles.get(id).is_some_and(|v| !v.is_empty()))
+                    .and_then(|id| s.messages.get(&id)?.iter().rev().find(|m| m.kind.starts_with("huddle")))
+                    .filter(|m| m.kind == "huddle_started").map(|m| (m.id, m.conversation_id));
                 if let Some(id) = s.open.filter(|id| s.older.get(id) == Some(&true)) {
                     if ui.button("Load earlier messages").clicked() {
                         older = s.messages.get(&id).and_then(|l| l.first()).map(|m| (id, m.id));
@@ -1474,7 +1530,12 @@ impl App {
                         block = None;
                     }
                     if !m.kind.is_empty() && m.kind != "message" {
-                        ui.weak(&m.body); // e.g. "Huddle ended · lasted 12 min"
+                        ui.horizontal(|ui| {
+                            ui.weak(&m.body); // e.g. "Huddle ended · lasted 12 min"
+                            if let Some((_, cid)) = join_at.filter(|j| j.0 == m.id) {
+                                if ui.add(theme::primary(ctx, "Join huddle")).clicked() { gos.push(Go::StartHuddle(cid)) }
+                            }
+                        });
                         ui.add_space(8.0);
                         block = None;
                         continue;
@@ -1483,7 +1544,8 @@ impl App {
                         if m.id > after && m.user_id != s.me.id {
                             divided = true;
                             ui.add_space(6.0);
-                            ui.colored_label(ui.visuals().error_fg_color, "─── New messages ───");
+                            let line = ui.colored_label(ui.visuals().error_fg_color, "─── New messages ───");
+                            if place { line.scroll_to_me_animation(Some(egui::Align::Min), egui::style::ScrollAnimation::none()); placed = true }
                             block = None;
                         }
                     }
@@ -1494,6 +1556,10 @@ impl App {
                     let hover = at.filter(|_| continues).map(|t| t.format(text::hm()).to_string());
                     message_view(ui, m, &view, if continues { None } else { Some((who, at)) }, hover, false, &mut acts);
                     block = at.map(|t| (m.user_id, t));
+                }
+                if place {
+                    if !placed { ui.scroll_to_cursor_animation(Some(egui::Align::BOTTOM), egui::style::ScrollAnimation::none()) }
+                    s.place = false;
                 }
             });
             });
@@ -1578,6 +1644,11 @@ impl App {
             });
         }
     }
+}
+
+/// The message to page back from, when the first unread (after `divider`) is older than what is loaded; at most 1,000 messages.
+fn further_back(divider: Option<i64>, first: Option<i64>, older: bool, loaded: usize) -> Option<i64> {
+    match (divider, first) { (Some(after), Some(first)) if older && first > after && loaded < 10 * PAGE => Some(first), _ => None }
 }
 
 /// The window title; unread messages (muted conversations left out) show first, so the taskbar tells you something arrived.
@@ -1669,6 +1740,7 @@ fn message_view(ui: &mut egui::Ui, m: &Message, v: &View, header: Option<(&str, 
         }
         if m.edited_at.is_some() { ui.weak("(edited)"); }
         if v.pinned.is_some_and(|p| p.contains(&m.id)) { ui.weak("(pinned)"); }
+        if m.kept { ui.weak("Kept: not deleted after 30 days"); }
         if !m.reactions.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 for r in &m.reactions {
@@ -1719,6 +1791,7 @@ fn message_view(ui: &mut egui::Ui, m: &Message, v: &View, header: Option<(&str, 
         if ui.button("Copy link").clicked() { acts.push(Act::CopyLink(m.clone())); ui.close() }
         if ui.button("Forward message").clicked() { acts.push(Act::Forward(m.clone())); ui.close() }
         if ui.button("Remind me about this").clicked() { acts.push(Act::Remind(m.id)); ui.close() }
+        if ui.button(if m.kept { "Stop keeping message" } else { "Keep message" }).on_hover_text("Messages are deleted 30 days after they are sent, unless kept").clicked() { acts.push(Act::Keep(m.id, !m.kept)); ui.close() }
         if !in_thread && m.parent_id.map_or(true, |_| m.also_in_channel) && ui.button("Mark unread").clicked() { acts.push(Act::MarkUnread(m.conversation_id, m.id)); ui.close() }
         if m.user_id == v.me {
             ui.separator();
@@ -2031,5 +2104,27 @@ mod tests {
         assert_eq!(m.preview.map(|p| (p.id, p.title, p.image)), Some((5, Some("T".into()), true)));
         assert!(theme::Prefs::parse("theme=dark\n").previews); // on unless turned off
         assert!(!theme::Prefs::parse("previews=0\n").previews);
+    }
+}
+
+#[cfg(test)]
+mod reading_tests {
+    use super::*;
+
+    #[test]
+    fn pages_back_to_the_first_unread_and_no_further() {
+        assert_eq!(further_back(Some(10), Some(60), true, 50), Some(60));
+        assert_eq!(further_back(Some(10), Some(10), true, 100), None); // it is loaded
+        assert_eq!(further_back(Some(10), Some(60), false, 50), None); // nothing older
+        assert_eq!(further_back(None, Some(60), true, 50), None); // nothing unread
+        assert_eq!(further_back(Some(10), Some(5000), true, 10 * PAGE), None);
+    }
+
+    #[test]
+    fn says_when_someone_was_last_seen() {
+        let at = text::local("2026-01-05T12:00:00Z").unwrap();
+        assert_eq!(text::last_seen(at, at), "Last seen just now");
+        assert_eq!(text::last_seen(at, at + chrono::Duration::minutes(5)), "Last seen 5 min ago");
+        assert!(text::last_seen(at, at + chrono::Duration::days(3)).starts_with("Last seen Jan 5 at "));
     }
 }

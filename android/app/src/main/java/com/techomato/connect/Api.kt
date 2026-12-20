@@ -13,7 +13,7 @@ import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-data class User(val id: Long, val displayName: String, val title: String = "", val statusText: String = "", val statusEmoji: String = "", val awayManual: Boolean = false, val pausedUntil: String = "")
+data class User(val id: Long, val displayName: String, val title: String = "", val statusText: String = "", val statusEmoji: String = "", val awayManual: Boolean = false, val pausedUntil: String = "", val lastSeenAt: String = "")
 data class Section(val id: Long, val name: String)
 data class Group(val id: Long, val handle: String, val name: String, val memberIds: List<Long>)
 data class Reminder(val id: Long, val remindAt: String, val done: Boolean, val message: Message)
@@ -43,6 +43,7 @@ data class Message(
     val alsoInChannel: Boolean = false,
     val replyUserIds: List<Long> = listOf(),
     val preview: Preview? = null,
+    val kept: Boolean = false, // marked to stay past the 30-day removal
 ) {
     val system get() = kind != "message"
 }
@@ -59,7 +60,7 @@ private fun JSONObject.long(key: String): Long? = if (isNull(key)) null else get
 
 private fun JSONObject.text(key: String) = if (isNull(key)) "" else optString(key)
 
-fun parseUser(o: JSONObject) = User(o.getLong("id"), o.getString("displayName"), o.text("title"), o.text("statusText"), o.text("statusEmoji"), !o.isNull("awayManual") && o.optBoolean("awayManual"), o.text("pausedUntil"))
+fun parseUser(o: JSONObject) = User(o.getLong("id"), o.getString("displayName"), o.text("title"), o.text("statusText"), o.text("statusEmoji"), !o.isNull("awayManual") && o.optBoolean("awayManual"), o.text("pausedUntil"), o.text("lastSeenAt"))
 
 fun parseConversation(o: JSONObject) = Conversation(
     o.getLong("id"), o.getString("kind"), if (o.isNull("name")) null else o.getString("name"),
@@ -80,6 +81,7 @@ fun parseMessage(o: JSONObject) = Message(
     o.optInt("replyCount"), o.optBoolean("alsoInChannel"),
     o.optJSONArray("replyUserIds")?.let { u -> List(u.length()) { i -> u.getLong(i) } }.orEmpty(),
     o.optJSONObject("preview")?.let { p -> Preview(p.getLong("id"), p.getString("url"), p.optString("title").ifEmpty { null }, p.optString("description").ifEmpty { null }, p.optString("site").ifEmpty { null }) },
+    kept = o.optBoolean("kept"),
 )
 
 /** What the live connection can tell us. */
@@ -95,7 +97,7 @@ sealed interface Live {
     data object Groups : Live
     data class ReminderWent(val message: Message) : Live
     data class HuddleUpdated(val conversationId: Long, val userIds: List<Long>) : Live
-    data class Presence(val userId: Long, val status: String) : Live
+    data class Presence(val userId: Long, val status: String, val lastSeenAt: String = "") : Live
     data class HuddleRing(val conversationId: Long, val fromUserId: Long) : Live
     data class HuddleDeclined(val conversationId: Long, val userId: Long) : Live
     data class Bookmarks(val conversationId: Long) : Live
@@ -112,7 +114,7 @@ fun parseLive(text: String): Live? = runCatching {
         "pin.added", "pin.removed" -> Live.Pinned(o.getLong("conversationId"), o.getLong("messageId"), type == "pin.added")
         "conversation.created", "conversation.updated", "member.joined", "member.left", "prefs", "user.updated" -> Live.Refresh
         "huddle.updated" -> Live.HuddleUpdated(o.getLong("conversationId"), o.getJSONArray("userIds").let { a -> List(a.length()) { a.getLong(it) } })
-        "presence" -> Live.Presence(o.getLong("userId"), o.getString("status"))
+        "presence" -> Live.Presence(o.getLong("userId"), o.getString("status"), o.optString("lastSeenAt"))
         "huddle.ring" -> Live.HuddleRing(o.getLong("conversationId"), o.getLong("fromUserId"))
         "huddle.declined" -> Live.HuddleDeclined(o.getLong("conversationId"), o.getLong("userId"))
         "sections.changed" -> Live.Sections

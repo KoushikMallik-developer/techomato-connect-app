@@ -167,3 +167,13 @@ internal fun MessageText(body: String, people: Map<Long, String>, pal: Pal) {
         }
     }
 }
+
+/** "Last seen 5 min ago", for someone who is offline; empty when the server never saw them. The web app's words. */
+internal fun lastSeen(iso: String, now: java.time.ZonedDateTime = java.time.ZonedDateTime.now()): String {
+    val at = runCatching { java.time.Instant.parse(iso).atZone(now.zone) }.getOrNull() ?: return ""
+    val min = java.time.Duration.between(at, now).toMinutes()
+    if (min < 1) return "Last seen just now"
+    if (min < 60) return "Last seen $min min ago"
+    val day = if (at.toLocalDate() == now.toLocalDate()) "today" else at.format(java.time.format.DateTimeFormatter.ofPattern("MMM d"))
+    return "Last seen $day at " + at.format(java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT))
+}

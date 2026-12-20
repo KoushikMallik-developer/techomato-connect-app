@@ -33,6 +33,15 @@ pub fn ago(minutes: i64, date: &str) -> String {
     match minutes { m if m < 1 => "just now".into(), m if m < 60 => format!("{m} min ago"), m if m < 1440 => format!("{} h ago", (m as f64 / 60.0).round() as i64), _ => date.into() }
 }
 
+/// "Last seen 5 min ago", for someone who is offline; the web app's words.
+pub fn last_seen(at: DateTime<Local>, now: DateTime<Local>) -> String {
+    let min = (now - at).num_minutes();
+    if min < 1 { return "Last seen just now".into() }
+    if min < 60 { return format!("Last seen {min} min ago") }
+    let day = if at.date_naive() == now.date_naive() { "today".into() } else { at.format("%b %-d").to_string() };
+    format!("Last seen {day} at {}", at.format(hm()))
+}
+
 /// Does this message continue the previous person's block (same person, same day, within 5 minutes)?
 pub fn continues(prev: &(i64, DateTime<Local>), user: i64, at: DateTime<Local>) -> bool {
     prev.0 == user && prev.1.date_naive() == at.date_naive() && (at - prev.1).num_minutes().abs() < 5
